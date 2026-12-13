@@ -267,39 +267,41 @@ Today: ⋮, then Send to a friend, then a picker, then a tap on the friend.
 
 #### Steps
 **R0 · Before any redesign** (small)
-- [ ] Sharing what you play off by default; ask about it, with two equal choices, when someone creates their code; a "Friends can see this" chip in the player while it's on
+- [x] Sharing what you play off by default; ask about it, with two equal choices, when someone creates their code; a "Friends can see this" chip in the player while it's on
 - [ ] Profile the remaining ~7 s cold-start stall on a real phone and fix it
 
 **R1 · Home**
 Gate: on your phone, from a cold start, a song you want is playing within two taps.
-- [ ] Quick picks hero carousel
-- [ ] Remove the Discover deck and everything only it uses
-- [ ] Jump back in merges Keep listening and Recently played; Your top songs moves to Library
-- [ ] Friends now only when someone is around
-- [ ] Picked for you shelf; at most four shelves and an end card
-- [ ] Clean titles everywhere (2.2) and square art with blurred fill (2.3)
+*5 December 2026: after trying it, the old Home is back by choice: the Discover deck with previews, Quick picks, Keep listening and Recently played as separate shelves, More like / Forgotten favourites, the Explore chips with the endless YouTube feed, and the floating mini player and nav pill. Kept from R1/R4/R5: Friends now, the This week card, mood shapes, clean titles, contrast fixes, podcasts kept out of Home. The struck items below were built, then reverted.*
+- ~~Quick picks hero carousel~~ (reverted)
+- ~~Remove the Discover deck and everything only it uses~~ (reverted)
+- ~~Jump back in merges Keep listening and Recently played (albums and playlists first, then songs: history does not record which album a song came from); most-played songs live in Library › Your listening~~ (reverted)
+- [x] Friends now only when someone is around
+- ~~Picked for you shelf; at most four shelves and an end card~~ (reverted)
+- [x] Clean titles everywhere (2.2)
 - [ ] *YT* Song versions of music videos for square art and clean audio (makes the hero look like a music app)
-- [ ] Docked mini player and nav; contrast fixes
+- [x] Contrast fixes
+- ~~Docked mini player and nav~~ (reverted)
 
 **R2 · One tap**
 Gate: Similar and Send each take one tap from the player.
-- [ ] Similar in the player row, the song sheet and the queue
-- [ ] One-tap send with Undo, last-friend shortcut, invite-with-this-song when you have no friends
+- [x] Similar in the player row, the song sheet and the queue
+- [x] One-tap send with Undo, last-friend shortcut, invite-with-this-song when you have no friends
 
 **R3 · Friends and rooms** (the 25 November R4 list, unchanged in substance)
-- [ ] Friends tab: requests first, code card collapsed after the first friend, archived chats, start a room
-- [ ] **Listen along replaces Follow**; it grows into a room with **Ask to join**; "Just play" becomes **Play this song**; the friend is told "Kabir is listening along" (protocol change: presence carries the flag to that friend only)
-- [ ] Rooms as music: "Picked by" on each song, optional Pass the aux, autoplay when the queue ends, joiners see the last 3 songs
-- [ ] Session card when a room or a 10-minute Listen along ends
-- [ ] Privacy: "Let friends listen along" switch separate from sharing, hide from one friend, listen privately for 1 hour
-- [ ] Chat: ticks, typing, reply, send what I'm playing
-- [ ] Push notifications for friend requests and room invites
+- [x] Friends tab: requests first, code card collapsed after the first friend, archived chats, start a room
+- [x] **Listen along replaces Follow**; it grows into a room with **Ask to join**; "Just play" becomes **Play this song**; the friend is told "Kabir is listening along" (protocol change: presence carries the flag to that friend only)
+- [x] Rooms as music: "Picked by" on each song, optional Pass the aux, autoplay when the queue ends, joiners see the last 3 songs
+- [x] Session card when a room or a 10-minute Listen along ends
+- [x] Privacy: "Let friends listen along" switch separate from sharing, hide from one friend, listen privately for 1 hour
+- [x] Chat: ticks, typing, reply, send what I'm playing
+- [x] Push notifications for friend requests and room invites
 
 **R4 · Moods that mean something**
 Gate: two people with different taste get different songs from the same mood.
-- [ ] Mood mixes personalised: run the mood against the listener's top artists and languages
-- [ ] Onboarding asks which languages you listen in (several), and its last button plays the chosen mood
-- [ ] Then the mood identity: colour and shape per mood, mood pages, "Fresh for {mood}"
+- [x] Mood mixes personalised: run the mood against the listener's top artists and languages
+- [x] Onboarding asks which languages you listen in (several), and its last button plays the chosen mood
+- [x] Then the mood identity: colour and shape per mood, mood pages, "Fresh for {mood}"
 
 **R5 · Later, if R1–R4 land**
 - [ ] Material 3 Expressive components and Anek, once material3 1.5 is stable

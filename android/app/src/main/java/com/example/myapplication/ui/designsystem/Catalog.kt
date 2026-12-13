@@ -75,6 +75,8 @@ val CatalogItem.subtitle: String
             "single" -> "Single"
             "playlist" -> "Playlist"
             "artist" -> "Artist"
+            "podcast" -> "Podcast"
+            "episode" -> "Episode"
             "track", "song" -> "Song"
             else -> type.replaceFirstChar { it.uppercase() }
         }

@@ -194,3 +194,14 @@ test('pings go to the sender for each platform', async () => {
   assert.equal(await combinePush({ fcm: fcm.push, webpush: null })({ platform: 'webpush', token: '{}' }, {}), 'error');
   assert.equal(combinePush({ fcm: null, webpush: null }), undefined);
 });
+
+test('a friend request wakes their devices with a content-free "request" ping', async () => {
+  const pings = recorder();
+  const h = harness({ push: pings.push });
+  const asha = await user(h, 61, 'Asha');
+  const ravi = await user(h, 62, 'Ravi');
+  await register(h, ravi, 'ravi-phone-0001', TOKEN_A);
+  assert.equal((await h.call('POST', '/v1/friends/requests', { code: ravi.code, note: 'from college' }, asha.token)).status, 201);
+  assert.deepEqual(pings.sent, [{ platform: 'fcm', token: TOKEN_A, data: { kind: 'request' } }]);
+  assert.ok(!JSON.stringify(pings.sent).includes('college') && !JSON.stringify(pings.sent).includes(asha.code));
+});

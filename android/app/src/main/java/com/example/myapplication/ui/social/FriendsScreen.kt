@@ -30,6 +30,8 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
@@ -59,6 +61,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,6 +107,10 @@ fun FriendsScreen(
     onSendNowPlaying: (SocialUser) -> Unit = {},
     prefillCode: String? = null,
     listState: LazyListState = rememberLazyListState(),
+    onStartRoom: () -> Unit = {},
+    /** Friends you hide from (they see you offline). */
+    hiddenFrom: List<String> = emptyList(),
+    onSetHidden: (SocialUser, Boolean) -> Unit = { _, _ -> },
 ) {
     val actions = LocalMoodifyActions.current
     val context = LocalContext.current
@@ -109,6 +118,7 @@ fun FriendsScreen(
     var menuFor by remember { mutableStateOf<SocialUser?>(null) }
     var profileFor by remember { mutableStateOf<SocialUser?>(null) }
     var showingCode by rememberSaveable { mutableStateOf(false) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
     /** The code to put in the Add dialog: from a scan, or from an invite link. */
     var scanned by rememberSaveable { mutableStateOf(prefillCode) }
     // An invite link can arrive while this screen is already showing. MainActivity clears
@@ -144,6 +154,10 @@ fun FriendsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Friends", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f).semantics { heading() })
+                    // Once you have a friend, your code moves from a big card to this button.
+                    if (state.myCode != null && friends.isNotEmpty()) {
+                        IconButton(onClick = { showingCode = true }) { Icon(Icons.Rounded.QrCode2, contentDescription = "Your code") }
+                    }
                     if (state.myCode != null) {
                         IconButton(
                             onClick = { adding = true },
@@ -158,7 +172,14 @@ fun FriendsScreen(
                 return@LazyColumn
             }
 
-            item(key = "mycode") {
+            if (state.lists.incoming.isNotEmpty()) {
+                item(key = "requestsHeader") { SmallHeader("Requests · ${state.lists.incoming.size}") }
+                items(state.lists.incoming, key = { "in:${it.code}" }) { user ->
+                    RequestRow(user, onAccept = { onAccept(user) }, onIgnore = { onIgnore(user) })
+                }
+            }
+
+            if (friends.isEmpty()) item(key = "mycode") {
                 Row(
                     Modifier
                         .padding(horizontal = Spacing.gutter)
@@ -191,17 +212,22 @@ fun FriendsScreen(
                 }
             }
 
-            if (state.lists.incoming.isNotEmpty()) {
-                item(key = "requestsHeader") { SmallHeader("Requests") }
-                items(state.lists.incoming, key = { "in:${it.code}" }) { user ->
-                    RequestRow(user, onAccept = { onAccept(user) }, onIgnore = { onIgnore(user) })
-                }
-            }
-
             if (listening.isNotEmpty()) {
                 item(key = "listeningHeader") { SmallHeader("Listening now") }
                 items(listening, key = { "live:${it.first.code}" }) { (friend, presence) ->
                     ListeningRow(friend, presence, onPlay = { presence.track?.let { actions.play(it, listOf(it)) } }, onFollow = { onFollow(friend) })
+                }
+            }
+            if (friends.isNotEmpty()) {
+                item(key = "startRoom") {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onStartRoom,
+                        modifier = Modifier.padding(horizontal = Spacing.gutter).fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Spacing.sm))
+                        Text("Start a room")
+                    }
                 }
             }
 
@@ -227,9 +253,19 @@ fun FriendsScreen(
                     onProfile = { profileFor = friend },
                 )
             }
+            // Chats with people who are no longer friends: one quiet row, not a list of "former friends".
             if (formerChats.isNotEmpty()) {
-                items(formerChats, key = { "old:${it.last.peer}" }) { row ->
-                    ConversationRowItem(row, name = "Former friend · ${codeTag(row.last.peer)}", onOpen = { onOpenChat(row.last.peer) })
+                item(key = "archived") {
+                    TextButton(onClick = { showArchived = !showArchived }, modifier = Modifier.padding(horizontal = Spacing.sm)) {
+                        Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Spacing.sm))
+                        Text("Archived chats · ${formerChats.size}")
+                    }
+                }
+                if (showArchived) {
+                    items(formerChats, key = { "old:${it.last.peer}" }) { row ->
+                        ConversationRowItem(row, name = "Not friends · ${codeTag(row.last.peer)}", onOpen = { onOpenChat(row.last.peer) })
+                    }
                 }
             }
             if (state.lists.outgoing.isNotEmpty()) {
@@ -272,6 +308,8 @@ fun FriendsScreen(
     menuFor?.let { user ->
         FriendMenu(
             user = user,
+            hidden = user.code in hiddenFrom,
+            onSetHidden = { hide -> onSetHidden(user, hide); menuFor = null },
             onDismiss = { menuFor = null },
             onRemove = { onRemove(user); menuFor = null },
             onBlock = { onBlock(user); menuFor = null },
@@ -326,6 +364,7 @@ private fun SharedRow(item: SharedItem, onOpen: () -> Unit, onDismiss: () -> Uni
 
 @Composable
 private fun ListeningRow(friend: SocialUser, presence: FriendPresence, onPlay: () -> Unit, onFollow: () -> Unit) {
+    // "Listen along" replaces "Follow": your player follows theirs, and they're told.
     val track = presence.track ?: return
     Row(
         Modifier
@@ -347,10 +386,13 @@ private fun ListeningRow(friend: SocialUser, presence: FriendPresence, onPlay: (
             }
             Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (presence.listeningAlong) {
+                Text("Listening along with you", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
         }
         Column(horizontalAlignment = Alignment.End) {
-            FilledTonalButton(onClick = onFollow) { Text("Follow") }
-            TextButton(onClick = onPlay) { Text("Just play") }
+            if (presence.allowAlong) FilledTonalButton(onClick = onFollow) { Text("Listen along") }
+            TextButton(onClick = onPlay) { Text("Play this song") }
         }
     }
 }
@@ -425,7 +467,16 @@ private fun AddFriendDialog(initialCode: String, onScan: () -> Unit, onDismiss: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FriendMenu(user: SocialUser, onDismiss: () -> Unit, onRemove: () -> Unit, onBlock: () -> Unit, onReport: (String) -> Unit, onMessage: (() -> Unit)? = null) {
+private fun FriendMenu(
+    user: SocialUser,
+    onDismiss: () -> Unit,
+    onRemove: () -> Unit,
+    onBlock: () -> Unit,
+    onReport: (String) -> Unit,
+    onMessage: (() -> Unit)? = null,
+    hidden: Boolean = false,
+    onSetHidden: (Boolean) -> Unit = {},
+) {
     var confirm by remember { mutableStateOf<String?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = Spacing.gutter).padding(bottom = Spacing.xl)) {
@@ -439,6 +490,9 @@ private fun FriendMenu(user: SocialUser, onDismiss: () -> Unit, onRemove: () -> 
             }
             Spacer(Modifier.height(Spacing.lg))
             onMessage?.let { TextButton(onClick = it, modifier = Modifier.fillMaxWidth()) { Text("Message") } }
+            TextButton(onClick = { onSetHidden(!hidden) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (hidden) "Show ${user.displayName} what I play" else "Hide what I play from ${user.displayName}")
+            }
             TextButton(onClick = { confirm = "remove" }, modifier = Modifier.fillMaxWidth()) { Text("Remove friend") }
             TextButton(onClick = { confirm = "block" }, modifier = Modifier.fillMaxWidth()) { Text("Block", color = MaterialTheme.colorScheme.error) }
             TextButton(onClick = { confirm = "report" }, modifier = Modifier.fillMaxWidth()) { Text("Report", color = MaterialTheme.colorScheme.error) }
@@ -476,7 +530,11 @@ private fun ReportDialog(onReport: (String) -> Unit, onDismiss: () -> Unit) {
     )
 }
 
-/** Pick a friend to send a song or collection to. */
+/**
+ * Pick a friend to send a song or collection to: it arrives in your chat with them. Friends you
+ * chatted with most recently come first. Tap a name to send; the chat button sends and opens the
+ * chat so you can add a message. A link to share is only offered when you have no friends yet.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SendToFriendSheet(
@@ -486,23 +544,68 @@ fun SendToFriendSheet(
     onPick: (SocialUser) -> Unit,
     onGetCode: () -> Unit,
     onDismiss: () -> Unit,
+    onPickAndChat: (SocialUser) -> Unit = onPick,
+    /** Friends are still loading from the server. */
+    loading: Boolean = false,
+    /** The server couldn't be reached, so the (empty) list isn't the real one. */
+    unreachable: Boolean = false,
+    onRetry: () -> Unit = {},
+    onAddFriend: () -> Unit = {},
+    /** Shares a link that plays this song and adds you; only for songs, only with no friends yet. */
+    onInviteWithLink: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.padding(bottom = Spacing.xl)) {
+        Column(Modifier.padding(bottom = Spacing.xl).verticalScroll(rememberScrollState())) {
             Text("Send \"$title\"", style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = Spacing.gutter))
-            Text("End-to-end encrypted: only your friend can see it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Spacing.gutter))
+            Text("Goes to your chat with them. End-to-end encrypted: only your friend can see it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Spacing.gutter))
             Spacer(Modifier.height(Spacing.md))
             when {
                 !hasIdentity -> EmptyState(icon = Icons.Rounded.Group, title = "Get your Moodify code", message = "Add friends to send them music.", actionLabel = "Get your code", onAction = onGetCode)
-                friends.isEmpty() -> Text("Add friends on the Friends tab first.", modifier = Modifier.padding(Spacing.gutter))
+                friends.isEmpty() && loading -> Row(
+                    Modifier.fillMaxWidth().padding(Spacing.gutter),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(Spacing.md))
+                    Text("Loading your friends…", style = MaterialTheme.typography.bodyMedium)
+                }
+                friends.isEmpty() && unreachable -> EmptyState(
+                    icon = Icons.Rounded.Group,
+                    title = "Couldn't reach your friends",
+                    message = "Check your connection and try again.",
+                    actionLabel = "Try again",
+                    onAction = onRetry,
+                )
+                friends.isEmpty() -> Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.gutter), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    Text("No friends on Moodify yet.", style = MaterialTheme.typography.bodyLarge)
+                    FilledTonalButton(onClick = onAddFriend, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Spacing.sm))
+                        Text("Add a friend")
+                    }
+                    onInviteWithLink?.let { invite ->
+                        TextButton(onClick = invite, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(Spacing.sm))
+                            Text("Share a link to this song instead")
+                        }
+                    }
+                }
                 else -> friends.forEach { friend ->
                     Row(
-                        Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) { onPick(friend) }.padding(horizontal = Spacing.gutter, vertical = Spacing.sm),
+                        Modifier
+                            .fillMaxWidth()
+                            .pressable(pressedScale = 0.98f) { onPick(friend) }
+                            .semantics(mergeDescendants = true) { contentDescription = "Send to ${friend.displayName}" }
+                            .padding(start = Spacing.gutter, end = Spacing.sm, top = Spacing.xs, bottom = Spacing.xs),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Avatar(friend)
                         Spacer(Modifier.width(Spacing.md))
-                        Text(friend.displayName, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        Text(friend.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onPickAndChat(friend) }) {
+                            Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = "Send and open chat with ${friend.displayName}")
+                        }
                     }
                 }
             }

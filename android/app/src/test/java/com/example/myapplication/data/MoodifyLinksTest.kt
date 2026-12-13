@@ -28,6 +28,20 @@ class MoodifyLinksTest {
     }
 
     @Test
+    fun invitesCanCarryASong() {
+        val song = SongRef("dQw4w9WgXcQ", "Tum Hi Ho & more", "Arijit Singh")
+        val link = MoodifyLinks.addFriendWithSong(code, song)
+        assertEquals(
+            "https://moodify-v2-two.vercel.app/add/$code?song=dQw4w9WgXcQ&t=Tum%20Hi%20Ho%20%26%20more&a=Arijit%20Singh",
+            link,
+        )
+        assertEquals(MoodifyLink.AddFriend(code, song), MoodifyLinks.parse(link))
+        // A malformed song id is ignored; the invite still works.
+        assertEquals(MoodifyLink.AddFriend(code), MoodifyLinks.parse("https://moodify-v2-two.vercel.app/add/$code?song=nope"))
+        assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", song.toTrack().albumArtUrl)
+    }
+
+    @Test
     fun appOnlyLinks() {
         assertEquals(MoodifyLink.Chat(code), MoodifyLinks.parse("moodify://chat/$code"))
         assertEquals(MoodifyLink.LinkDevice("ABCD2345", "k3y_-x"), MoodifyLinks.parse("moodify://link/ABCD2345?k=k3y_-x"))

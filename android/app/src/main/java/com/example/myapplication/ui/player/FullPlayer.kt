@@ -17,6 +17,9 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -37,6 +40,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -57,6 +62,8 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +74,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -129,6 +137,12 @@ class FullPlayerActions(
     /** Opens the artist page for the song (falls back to an artist search). */
     val onOpenArtist: (Track) -> Unit,
     val onSaveToPlaylist: () -> Unit = {},
+    /** "Similar" in the bottom row: YouTube Music's related music for this song. */
+    val onOpenSimilar: () -> Unit = {},
+    /** "Send": to [FullPlayer]'s sendTarget in one tap, or the friend picker / an invite when there is none. */
+    val onSend: () -> Unit = {},
+    /** Long-press on Send: always the full friend picker. */
+    val onSendMore: () -> Unit = {},
 )
 
 /**
@@ -145,6 +159,19 @@ fun FullPlayer(
     isFavorite: Boolean,
     actions: FullPlayerActions,
     modifier: Modifier = Modifier,
+    /** True while friends can see what's playing (you have a code and sharing is on). */
+    sharingWithFriends: Boolean = false,
+    onStopSharing: () -> Unit = {},
+    onListenPrivately: () -> Unit = {},
+    /** The friend Send goes to in one tap (your most recent chat), or null. */
+    sendTarget: com.moodify.app.data.social.SocialUser? = null,
+    /** Listening along: the friend your player follows, with Ask to join and Stop. */
+    along: AlongState? = null,
+    /** Friends listening along to you right now. */
+    listeningAlongToYou: List<com.moodify.app.data.social.SocialUser> = emptyList(),
+    /** Recent reactions to float over the cover (from whoever listens along). */
+    reactions: List<com.moodify.app.data.social.AlongReaction> = emptyList(),
+    onReact: (String) -> Unit = {},
 ) {
     val track = state.currentTrack ?: return
     val artwork = LocalArtworkColors.current
@@ -163,9 +190,16 @@ fun FullPlayer(
     ) {
         PlayerBackdrop(track = track, accent = artwork.playerAccent, isPlaying = state.isPlaying)
 
+        // Tablets and foldables (IMPROVEMENT_PLAN 3.5 R5): wide and landscape puts the cover beside
+        // the controls; otherwise one readable column, centred.
+        val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+        val twoPane = configuration.screenWidthDp >= 720 && configuration.screenWidthDp > configuration.screenHeightDp
         Column(
             Modifier
-                .fillMaxSize()
+                .align(Alignment.TopCenter)
+                .fillMaxHeight()
+                .widthIn(max = if (twoPane) 1280.dp else 600.dp)
+                .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(bottom = Spacing.sm),
         ) {
@@ -213,21 +247,30 @@ fun FullPlayer(
                 }
             }
 
-            // ── Cover carousel ─────────────────────────────────────────────
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                CoverCarousel(
-                    state = state,
-                    onSkipTo = actions.onSkipTo,
-                    glow = artwork.playerAccent,
-                )
+            when {
+                along != null -> AlongBar(along, modifier = Modifier.align(Alignment.CenterHorizontally))
+                listeningAlongToYou.isNotEmpty() -> ListeningAlongChip(listeningAlongToYou, modifier = Modifier.align(Alignment.CenterHorizontally))
+            }
+            if (along != null || listeningAlongToYou.isNotEmpty()) {
+                ReactionRow(onReact = onReact, modifier = Modifier.align(Alignment.CenterHorizontally))
+            }
+            if (sharingWithFriends && along == null && listeningAlongToYou.isEmpty()) {
+                FriendsCanSeeChip(onStopSharing = onStopSharing, onListenPrivately = onListenPrivately, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
 
-            Column(Modifier.padding(horizontal = Spacing.xl)) {
+            // ── Cover carousel ─────────────────────────────────────────────
+            val cover: @Composable (Modifier) -> Unit = { paneModifier ->
+                Box(paneModifier, contentAlignment = Alignment.Center) {
+                    CoverCarousel(
+                        state = state,
+                        onSkipTo = actions.onSkipTo,
+                        glow = artwork.playerAccent,
+                    )
+                    FloatingReactions(reactions, Modifier.align(Alignment.BottomEnd).padding(end = Spacing.xxl, bottom = Spacing.xl))
+                }
+            }
+            val controls: @Composable (Modifier) -> Unit = { paneModifier ->
+            Column(paneModifier.padding(horizontal = Spacing.xl)) {
                 // ── Title + like ──────────────────────────────────────────
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AnimatedContent(
@@ -325,20 +368,136 @@ fun FullPlayer(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     PillAction(Icons.Rounded.Lyrics, "Lyrics", onClick = actions.onOpenLyrics)
-                    PillAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "Save", onClick = actions.onSaveToPlaylist)
-                    PillAction(
-                        if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                        when {
-                            isDownloaded -> "Saved"
-                            state.isDownloading -> state.downloadProgress?.let { "$it%" } ?: "Saving"
-                            else -> "Download"
-                        },
-                        active = isDownloaded,
-                        busy = state.isDownloading && !isDownloaded,
-                        onClick = { if (!isDownloaded) actions.onDownload(track) },
-                    )
+                    PillAction(Icons.Rounded.AllInclusive, "Similar", onClick = actions.onOpenSimilar)
                     PillAction(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", onClick = actions.onOpenQueue)
+                    SendPill(target = sendTarget, onSend = actions.onSend, onMore = actions.onSendMore)
                 }
+            }
+            }
+            if (twoPane) {
+                Row(Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    cover(Modifier.weight(1f).fillMaxHeight())
+                    controls(Modifier.weight(1f))
+                }
+            } else {
+                cover(Modifier.weight(1f).fillMaxWidth())
+                controls(Modifier)
+            }
+        }
+    }
+}
+
+/**
+ * A quiet reminder that friends can see this song. Tapping explains it and offers to stop;
+ * turning it back on lives in Settings › Friends.
+ */
+@Composable
+private fun FriendsCanSeeChip(onStopSharing: () -> Unit, onListenPrivately: () -> Unit, modifier: Modifier = Modifier) {
+    var explaining by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    Surface(
+        onClick = { explaining = true },
+        shape = CircleShape,
+        color = Color.White.copy(alpha = 0.12f),
+        contentColor = Color.White,
+        modifier = modifier.padding(bottom = Spacing.xs),
+    ) {
+        Row(
+            Modifier.padding(horizontal = Spacing.md, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Friends can see this", style = MaterialTheme.typography.labelMedium)
+        }
+    }
+    if (explaining) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { explaining = false },
+            title = { Text("Friends can see this") },
+            text = {
+                Text("Friends you've accepted can see the song you're playing right now. Turn it off and you look offline to them; you can turn it back on in Settings › Friends.")
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { explaining = false; onListenPrivately() }) { Text("Private for 1 hour") }
+                    TextButton(onClick = { explaining = false; onStopSharing() }) { Text("Stop sharing") }
+                    TextButton(onClick = { explaining = false }) { Text("Keep sharing") }
+                }
+            },
+        )
+    }
+}
+
+/** You listen along to [name]: ask to join their listening, or stop. */
+class AlongState(val name: String, val onAskToJoin: () -> Unit, val onStop: () -> Unit)
+
+@Composable
+private fun AlongBar(along: AlongState, modifier: Modifier = Modifier) {
+    Surface(shape = CircleShape, color = Color.White.copy(alpha = 0.14f), contentColor = Color.White, modifier = modifier.padding(bottom = Spacing.xs)) {
+        Row(Modifier.padding(start = Spacing.md, end = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Listening along with ${along.name}", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            TextButton(onClick = along.onAskToJoin) { Text("Ask to join", color = Color.White, style = MaterialTheme.typography.labelMedium) }
+            TextButton(onClick = along.onStop) { Text("Stop", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelMedium) }
+        }
+    }
+}
+
+/** Friends listening along to you: their avatars and a count. */
+@Composable
+private fun ListeningAlongChip(friends: List<com.moodify.app.data.social.SocialUser>, modifier: Modifier = Modifier) {
+    val label = if (friends.size == 1) "${friends.first().displayName} is listening along" else "${friends.size} listening along"
+    Surface(shape = CircleShape, color = Color.White.copy(alpha = 0.14f), contentColor = Color.White, modifier = modifier.padding(bottom = Spacing.xs)) {
+        Row(Modifier.padding(horizontal = Spacing.sm, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            friends.take(3).forEachIndexed { index, friend ->
+                Box(Modifier.padding(start = if (index == 0) 0.dp else (-6).dp)) {
+                    com.moodify.app.ui.social.AvatarBubble(friend.code, friend.displayName, friend.avatar, 22.dp)
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+private val QUICK_REACTIONS = listOf("❤️", "🔥", "😂", "🙌")
+
+@Composable
+private fun ReactionRow(onReact: (String) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        QUICK_REACTIONS.forEach { emoji ->
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .pressable(pressedScale = 0.85f, haptic = true) { onReact(emoji) }
+                    .semantics { contentDescription = "React $emoji" },
+                contentAlignment = Alignment.Center,
+            ) { Text(emoji, style = MaterialTheme.typography.titleMedium) }
+        }
+    }
+}
+
+/** Reactions rise and fade over the cover for a few seconds. */
+@Composable
+private fun FloatingReactions(reactions: List<com.moodify.app.data.social.AlongReaction>, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        reactions.takeLast(4).forEach { reaction ->
+            androidx.compose.runtime.key(reaction.atMs, reaction.from) {
+                val rise = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(0f) }
+                LaunchedEffect(Unit) { rise.animateTo(1f, tween(3_000, easing = LinearEasing)) }
+                Text(
+                    reaction.emoji,
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.graphicsLayer {
+                        translationY = -rise.value * 120f
+                        alpha = 1f - rise.value
+                        scaleX = 0.8f + rise.value * 0.4f
+                        scaleY = 0.8f + rise.value * 0.4f
+                    },
+                )
             }
         }
     }
@@ -520,6 +679,41 @@ private fun ToggleIcon(icon: ImageVector, active: Boolean, accent: Color, descri
                 )
             }
         }
+    }
+}
+
+/**
+ * Send in one tap. With a recent friend it shows their avatar and sends straight to them
+ * (Undo in the snackbar); long-press always opens the full picker.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SendPill(target: com.moodify.app.data.social.SocialUser?, onSend: () -> Unit, onMore: () -> Unit) {
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(Radii.md))
+            .combinedClickable(
+                onClick = onSend,
+                onLongClick = {
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    onMore()
+                },
+                onLongClickLabel = "Choose a friend",
+            )
+            .semantics { contentDescription = if (target != null) "Send to ${target.displayName}" else "Send to a friend" }
+            .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            if (target != null) {
+                com.moodify.app.ui.social.AvatarBubble(target.code, target.displayName, target.avatar, 22.dp)
+            } else {
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text("Send", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
     }
 }
 

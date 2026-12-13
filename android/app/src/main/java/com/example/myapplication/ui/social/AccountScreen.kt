@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -71,8 +74,8 @@ fun AccountScreen(
     state: AccountUiState,
     bottomPadding: Dp,
     onBack: () -> Unit,
-    onCreate: (String) -> Unit,
-    onRestore: (words: String, name: String) -> Unit,
+    onCreate: (name: String, shareListening: Boolean) -> Unit,
+    onRestore: (words: String, name: String, shareListening: Boolean) -> Unit,
     onConfirmBackedUp: () -> Unit,
     onRevealWords: () -> Unit,
     onHideWords: () -> Unit,
@@ -154,10 +157,16 @@ fun AccountScreen(
 }
 
 @Composable
-private fun SetupCard(busy: Boolean, onCreate: (String) -> Unit, onRestore: (String, String) -> Unit) {
+private fun SetupCard(
+    busy: Boolean,
+    onCreate: (String, Boolean) -> Unit,
+    onRestore: (String, String, Boolean) -> Unit,
+) {
     var name by rememberSaveable { mutableStateOf("") }
     var restoring by rememberSaveable { mutableStateOf(false) }
     var words by rememberSaveable { mutableStateOf("") }
+    // No default: the person picks one of two equal choices.
+    var share by rememberSaveable { mutableStateOf<Boolean?>(null) }
     Section {
         Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(Spacing.sm))
@@ -196,9 +205,14 @@ private fun SetupCard(busy: Boolean, onCreate: (String) -> Unit, onRestore: (Str
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(Spacing.lg))
+        SharingChoice(selected = share, onSelect = { share = it })
+        Spacer(Modifier.height(Spacing.lg))
         Button(
-            onClick = { if (restoring) onRestore(words, name) else onCreate(name) },
-            enabled = !busy && (if (restoring) words.isNotBlank() else name.trim().length >= 2),
+            onClick = {
+                val choice = share ?: return@Button
+                if (restoring) onRestore(words, name, choice) else onCreate(name, choice)
+            },
+            enabled = !busy && share != null && (if (restoring) words.isNotBlank() else name.trim().length >= 2),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (busy) "Working…" else if (restoring) "Restore" else "Create my code") }
         TextButton(onClick = { restoring = !restoring }, modifier = Modifier.fillMaxWidth()) {
@@ -217,6 +231,49 @@ private fun SetupCard(busy: Boolean, onCreate: (String) -> Unit, onRestore: (Str
                 onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(com.moodify.app.ui.screens.PRIVACY_URL))) },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("How Moodify handles your data") }
+        }
+    }
+}
+
+/**
+ * "Can friends see what you play?" asked when the code is made, with two equal choices
+ * and nothing pre-selected. It can be changed later in Settings › Friends.
+ */
+@Composable
+private fun SharingChoice(selected: Boolean?, onSelect: (Boolean) -> Unit) {
+    Column(Modifier.selectableGroup()) {
+        Text("When you're listening", style = MaterialTheme.typography.titleSmall)
+        Spacer(Modifier.height(Spacing.xs))
+        Text(
+            "Friends you accept can see the song you're playing right now. You can change this any time in Settings.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(Spacing.sm))
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            SharingOption("Friends can see it", selected == true, Modifier.weight(1f)) { onSelect(true) }
+            SharingOption("Keep it private", selected == false, Modifier.weight(1f)) { onSelect(false) }
+        }
+    }
+}
+
+@Composable
+private fun SharingOption(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.material3.Surface(
+        shape = RoundedCornerShape(Radii.md),
+        color = if (selected) colors.primaryContainer else colors.surfaceContainerHigh,
+        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface,
+        border = androidx.compose.foundation.BorderStroke(
+            if (selected) 2.dp else 1.dp,
+            if (selected) colors.primary else colors.outline,
+        ),
+        modifier = modifier
+            .heightIn(min = 56.dp)
+            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick),
+    ) {
+        androidx.compose.foundation.layout.Box(Modifier.padding(Spacing.md), contentAlignment = Alignment.Center) {
+            Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
         }
     }
 }

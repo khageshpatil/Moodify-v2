@@ -14,6 +14,10 @@ const FRIEND_CACHE_MS = 30_000;
 /** How often position ticks are sent to every friend again (re-learning who is online). */
 const ONLINE_REFRESH_MS = 5 * 60_000;
 
+/** Typing is a live hint, not a message: at most one relay every 2 s per device. */
+const TYPING_MIN_INTERVAL_MS = 2000;
+const CODE = /^[A-Z0-9-]{1,24}$/;
+
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const num = (v) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
 
@@ -28,8 +32,16 @@ export function cleanPresence(input) {
     durationMs: num(input.durationMs),
     positionMs: num(input.positionMs),
     playing: input.playing === true,
+    // "Let friends listen along" (friends.md §4.3); off: friends see the song but can't follow it.
+    allowAlong: input.allowAlong !== false,
   };
 }
+
+/** The friend this device is listening along to (private: only that friend is told), or null. */
+const cleanAlong = (value) => (typeof value === 'string' && CODE.test(value) ? value : null);
+
+/** Friends this person hides from (they see them as offline); at most 200 codes. */
+const cleanHidden = (value) => (Array.isArray(value) ? value.filter((c) => typeof c === 'string' && CODE.test(c)).slice(0, 200) : []);
 
 export const envelope = (type, body = {}, ts = Date.now()) => JSON.stringify({ v: 1, type, ts, body });
 
@@ -59,10 +71,28 @@ export function createHub({ code, sockets, friendCodes, sendToHub, askHub, now =
     return friendCache.codes;
   }
 
-  /** What friends see: the most recently updated sharing device, or nothing. */
-  function currentPresence() {
+  /** Whether [friend] is hidden from by any of this user's devices. */
+  const hiddenFrom = (friend) => sockets().some((s) => s.state.hiddenFrom?.includes(friend)) || lastSeen?.hiddenFrom?.includes(friend) === true;
+
+  /** The friend this user is listening along to right now (newest device first), or null. */
+  function alongWith() {
+    const live = sockets().map((s) => s.state).filter((st) => st.alongWith).sort((x, y) => y.updatedAt - x.updatedAt)[0];
+    return live?.alongWith ?? null;
+  }
+
+  /**
+   * What [viewer] sees: the most recently updated sharing device, or nothing. A friend this user
+   * hides from sees them as offline; only the friend being listened along to is told so.
+   */
+  function currentPresence(viewer = null) {
     const open = sockets();
+    if (viewer && hiddenFrom(viewer)) return { online: false, presence: null, lastSeenAt: null };
     if (open.some((s) => s.state.sharing === false)) return { online: false, presence: null, lastSeenAt: null };
+    const along = viewer !== null && alongWith() === viewer;
+    if (along) {
+      const live = open.map((s) => s.state).filter((st) => st.presence).sort((x, y) => y.updatedAt - x.updatedAt)[0];
+      if (live) return { online: true, presence: { ...live.presence, at: live.updatedAt }, lastSeenAt: null, listeningAlong: true };
+    }
     const live = open.map((s) => s.state).filter((st) => st.presence).sort((x, y) => y.updatedAt - x.updatedAt)[0];
     // `at`: server time the position was reported, so followers know where the song is now.
     if (live) return { online: true, presence: { ...live.presence, at: live.updatedAt }, lastSeenAt: null };
@@ -72,19 +102,26 @@ export function createHub({ code, sockets, friendCodes, sendToHub, askHub, now =
 
   async function fanOut(force = false, seek = false) {
     const snapshot = currentPresence();
-    const key = JSON.stringify([snapshot.online, snapshot.presence?.trackId, snapshot.presence?.playing]);
+    const hidden = new Set(sockets().flatMap((s) => s.state.hiddenFrom ?? []));
+    const along = alongWith();
+    const key = JSON.stringify([snapshot.online, snapshot.presence?.trackId, snapshot.presence?.playing, snapshot.presence?.allowAlong, along, [...hidden].sort()]);
     // Position ticks are rate-limited; track and play/pause changes go out at once.
     if (!force && key === lastFanoutKey && now() - lastFanoutAt < (seek ? SEEK_MIN_INTERVAL_MS : PRESENCE_MIN_INTERVAL_MS)) return;
     const changed = key !== lastFanoutKey;
     lastFanoutAt = now();
     lastFanoutKey = key;
-    const event = { type: 'presence.friend', body: { code, ...snapshot } };
+    // Most friends get the same event; a hidden friend sees you offline, and the friend
+    // you listen along to is the only one told so.
+    const eventFor = (friend) => ({
+      type: 'presence.friend',
+      body: { code, ...(hidden.has(friend) || friend === along ? currentPresence(friend) : snapshot) },
+    });
     const everyone = await friends();
     // Song, play/pause and online changes reach every friend; position ticks only friends who are online
     // (an offline friend's hub would wake just to drop it; they read presence when they connect).
     const full = force || changed || !onlineFriends || now() - onlineAt > ONLINE_REFRESH_MS;
     const targets = full ? everyone : everyone.filter((friend) => onlineFriends.has(friend));
-    const results = await Promise.all(targets.map((friend) => sendToHub(friend, event).then((devices) => [friend, devices], () => [friend, undefined])));
+    const results = await Promise.all(targets.map((friend) => sendToHub(friend, eventFor(friend)).then((devices) => [friend, devices], () => [friend, undefined])));
     if (full) {
       onlineFriends = new Set(results.filter(([, devices]) => typeof devices !== 'number' || devices > 0).map(([friend]) => friend));
       onlineAt = now();
@@ -96,6 +133,9 @@ export function createHub({ code, sockets, friendCodes, sendToHub, askHub, now =
       socket.state.sharing ??= true;
       socket.state.presence ??= null;
       socket.state.updatedAt ??= 0;
+      socket.state.alongWith ??= null;
+      socket.state.hiddenFrom ??= [];
+      socket.state.typingAt ??= 0;
       const list = await friends();
       const presences = await Promise.all(list.map(async (friend) => {
         const p = await askHub(friend, code).catch(() => null);
@@ -126,14 +166,38 @@ export function createHub({ code, sockets, friendCodes, sendToHub, askHub, now =
           return;
         case 'presence.update': {
           socket.state.presence = message.body?.cleared ? null : cleanPresence(message.body);
+          socket.state.alongWith = socket.state.presence ? cleanAlong(message.body?.alongWith) : null;
           socket.state.updatedAt = now();
           await fanOut(false, message.body?.seek === true);
           return;
         }
         case 'settings.update': {
           // "Share what I'm listening to": off makes you appear offline to friends.
-          socket.state.sharing = message.body?.sharing !== false;
+          if (typeof message.body?.sharing === 'boolean') socket.state.sharing = message.body.sharing;
+          // "Hide from …": those friends see you offline (friends.md §4.4).
+          if (Array.isArray(message.body?.hiddenFrom)) socket.state.hiddenFrom = cleanHidden(message.body.hiddenFrom);
           await fanOut(true);
+          return;
+        }
+        case 'chat.typing': {
+          // A live hint to one friend that you are typing to them; never stored.
+          const to = message.body?.to;
+          if (typeof to !== 'string' || !CODE.test(to) || now() - socket.state.typingAt < TYPING_MIN_INTERVAL_MS) return;
+          if (!(await friends()).includes(to) || hiddenFrom(to)) return;
+          socket.state.typingAt = now();
+          await sendToHub(to, { type: 'chat.typing', body: { from: code } }).catch(() => {});
+          return;
+        }
+        case 'along.react': {
+          // A quick reaction to the friend you listen along with (or who listens along with
+          // you), floated over their cover. Live only, never stored; one emoji, one a second.
+          const to = message.body?.to;
+          const emoji = message.body?.emoji;
+          const okEmoji = typeof emoji === 'string' && emoji.length > 0 && emoji.length <= 16 && !/[A-Za-z0-9]/.test(emoji);
+          if (typeof to !== 'string' || !CODE.test(to) || !okEmoji || now() - (socket.state.reactAt ?? 0) < 1000) return;
+          if (!(await friends()).includes(to) || hiddenFrom(to)) return;
+          socket.state.reactAt = now();
+          await sendToHub(to, { type: 'along.react', body: { from: code, emoji } }).catch(() => {});
           return;
         }
         default:
@@ -145,7 +209,9 @@ export function createHub({ code, sockets, friendCodes, sendToHub, askHub, now =
     async onClose(closing) {
       if (sockets().length === 0) {
         const last = closing.state;
-        lastSeen = last.sharing !== false && last.presence ? { presence: { ...last.presence, playing: false }, at: now() } : lastSeen;
+        lastSeen = last.sharing !== false && last.presence
+          ? { presence: { ...last.presence, playing: false }, at: now(), hiddenFrom: last.hiddenFrom ?? [] }
+          : lastSeen;
       }
       await fanOut(true);
     },
@@ -169,7 +235,7 @@ export function createHub({ code, sockets, friendCodes, sendToHub, askHub, now =
     async presenceFor(requester) {
       if (!(await friends()).includes(requester)) return null;
       onlineFriends?.add(requester); // a friend asking has just connected
-      return currentPresence();
+      return currentPresence(requester);
     },
   };
 }

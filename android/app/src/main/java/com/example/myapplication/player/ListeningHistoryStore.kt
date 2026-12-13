@@ -1,5 +1,6 @@
 package com.moodify.app.player
 
+import com.moodify.app.data.withCleanTitle
 import android.content.Context
 import com.moodify.app.data.ListeningHistoryEntity
 import com.moodify.app.data.MoodifyDatabase
@@ -51,7 +52,7 @@ class ListeningHistoryStore(
     suspend fun forgotten(cutoffMs: Long, minPlays: Int, limit: Int): List<Track> = withContext(Dispatchers.IO) {
         ensureImported()
         dao.forgotten(cutoffMs, minPlays, limit).mapNotNull { row ->
-            runCatching { gson.fromJson(row.trackJson, Track::class.java) }.getOrNull()
+            runCatching { gson.fromJson(row.trackJson, Track::class.java).withCleanTitle() }.getOrNull()
         }
     }
 
@@ -59,7 +60,7 @@ class ListeningHistoryStore(
     suspend fun mostPlayed(limit: Int): List<Pair<Track, Int>> = withContext(Dispatchers.IO) {
         ensureImported()
         dao.mostPlayed(limit).mapNotNull { row ->
-            runCatching { gson.fromJson(row.trackJson, Track::class.java) to row.playCount }.getOrNull()
+            runCatching { gson.fromJson(row.trackJson, Track::class.java).withCleanTitle() to row.playCount }.getOrNull()
         }
     }
 
@@ -83,7 +84,7 @@ class ListeningHistoryStore(
 
     private fun toEntry(row: ListeningHistoryEntity): ListeningHistoryEntry? = runCatching {
         ListeningHistoryEntry(
-            track = gson.fromJson(row.trackJson, Track::class.java),
+            track = gson.fromJson(row.trackJson, Track::class.java).withCleanTitle(),
             playedAtMs = row.playedAtMs,
         )
     }.getOrNull()

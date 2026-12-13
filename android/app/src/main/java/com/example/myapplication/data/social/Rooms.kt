@@ -46,11 +46,31 @@ data class RoomUiState(
     /** Following a friend: a one-way "room" fed by their listening now, no server room (rooms.md §7). */
     val followingCode: String? = null,
     val followingName: String? = null,
+    /** Who picked the song playing: a member's name, "Autoplay", or null (older rooms). */
+    val trackPickedBy: String? = null,
+    /** Who picked each queued song, in queue order. */
+    val queuePickedBy: List<String?> = emptyList(),
+    /** The last few songs played, oldest first, for people who just joined (rooms.md §6). */
+    val history: List<Track> = emptyList(),
+    /** Pass the aux: everyone adds songs, one pick per person in turn. */
+    val passAux: Boolean = false,
+    /** Thumbs-up counts on suggestions, by song id. */
+    val votes: Map<String, Int> = emptyMap(),
 ) {
     val isFollowing: Boolean get() = followingCode != null
     val canControl: Boolean get() = !isFollowing && (role == "host" || role == "dj")
     val isHost: Boolean get() = !isFollowing && role == "host"
+    /** Adding to the queue (rather than suggesting): hosts, DJs, and everyone while Pass the aux is on. */
+    val canAdd: Boolean get() = canControl || (!isFollowing && passAux)
 }
+
+/** A room or Listen along that just ended, for the session card. */
+data class ListeningSession(
+    val minutes: Int,
+    val people: List<String>,
+    val songs: List<Track>,
+    val wasRoom: Boolean,
+)
 
 /**
  * Listen together (docs/social-protocol/rooms.md). Every device plays the song
@@ -66,6 +86,10 @@ class RoomController(
     private val presenceOf: (String) -> kotlinx.coroutines.flow.Flow<FriendPresence?> = { kotlinx.coroutines.flow.flowOf(null) },
     private val serverClock: () -> Long? = { null },
     private val syncClock: () -> Unit = {},
+    /** Who you listen along to now (null: nobody); only that friend is told (friends.md §4.3). */
+    private val onAlongChanged: (String?) -> Unit = {},
+    /** A song to play after the given one (its radio), for a host whose room queue ran out. */
+    private val radioAfter: suspend (Track) -> Track? = { null },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _room = MutableStateFlow<RoomUiState?>(null)
@@ -85,6 +109,31 @@ class RoomController(
     /** Following: the song this phone last loaded to match the friend, and when. */
     private var followLoaded: String? = null
     private var followLoadedAt = 0L
+    /** The song a host already asked autoplay to follow, so it asks once. */
+    private var autoplayedAfter: String? = null
+
+    // The session card (IMPROVEMENT_PLAN 3.5 R3): who you listened with and what played.
+    private var sessionStartedAt = 0L
+    private val sessionSongs = LinkedHashMap<String, Track>()
+    private val sessionPeople = LinkedHashSet<String>()
+    private val _lastSession = MutableStateFlow<ListeningSession?>(null)
+    /** Set when a room, or a Listen along of 10 minutes or more, ends; cleared by [dismissSession]. */
+    val lastSession: StateFlow<ListeningSession?> = _lastSession.asStateFlow()
+    fun dismissSession() { _lastSession.value = null }
+
+    private val _stoppedAlong = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 1)
+    /** You pressed play or pause while listening along: (code, name), for "Stopped listening along · Undo". */
+    val stoppedAlong: kotlinx.coroutines.flow.SharedFlow<Pair<String, String>> = _stoppedAlong
+
+    private fun startSession() {
+        sessionStartedAt = System.currentTimeMillis()
+        sessionSongs.clear()
+        sessionPeople.clear()
+    }
+
+    private fun noteSong(track: Track?) {
+        if (track != null && track.id.isNotBlank()) sessionSongs.putIfAbsent(track.id, track)
+    }
 
     private fun serverNow() = System.currentTimeMillis() + clockOffsetMs
 
@@ -103,6 +152,7 @@ class RoomController(
         leave()
         Log.i(TAG, "joining room $roomId")
         _room.value = RoomUiState(roomId = roomId.uppercase())
+        startSession()
         autoplayBefore = playback.autoplayEnabled
         playback.autoplayEnabled = false // the room decides what plays next
         jobs += scope.launch { connect() }
@@ -120,6 +170,9 @@ class RoomController(
         leave()
         Log.i(TAG, "following $code")
         _room.value = RoomUiState(roomId = "", hostCode = code, followingCode = code, followingName = name, connected = true)
+        startSession()
+        sessionPeople += name
+        onAlongChanged(code)
         autoplayBefore = playback.autoplayEnabled
         playback.autoplayEnabled = false // their next song decides
         followLoaded = playback.state.value.currentTrack?.id
@@ -144,12 +197,20 @@ class RoomController(
                     )
                 }
                 val s = _room.value ?: return@collect
+                noteSong(s.track)
                 s.track?.let { follow(s, it) }
             }
         }
         jobs += scope.launch { followLoop() }
         // Pressing play or pause yourself means you're done following.
-        jobs += scope.launch { playback.playIntents.collect { if (_room.value?.isFollowing == true) leave() } }
+        jobs += scope.launch {
+            playback.playIntents.collect {
+                val s = _room.value ?: return@collect
+                if (!s.isFollowing) return@collect
+                _stoppedAlong.tryEmit(code to name)
+                leave()
+            }
+        }
     }
 
     private suspend fun connect() {
@@ -176,7 +237,10 @@ class RoomController(
     }
 
     fun leave() {
-        if (_room.value != null) Log.i(TAG, "leaving room ${_room.value?.roomId}")
+        val ending = _room.value
+        if (ending != null) Log.i(TAG, "leaving room ${ending.roomId}")
+        if (ending?.isFollowing == true) onAlongChanged(null)
+        endSession(ending)
         reconnectJob?.cancel()
         backoffMs = 2_000
         socket?.close(1000, "left")
@@ -190,7 +254,21 @@ class RoomController(
         _room.value = null
     }
 
+    private fun endSession(ending: RoomUiState?) {
+        if (ending == null || sessionStartedAt == 0L) return
+        val minutes = ((System.currentTimeMillis() - sessionStartedAt) / 60_000).toInt()
+        val wasRoom = !ending.isFollowing
+        // A room is worth remembering once a song played; following a friend, after 10 minutes.
+        val worth = if (wasRoom) sessionSongs.isNotEmpty() && minutes >= 2 else minutes >= 10
+        if (worth) _lastSession.value = ListeningSession(minutes, sessionPeople.toList(), sessionSongs.values.toList(), wasRoom)
+        sessionStartedAt = 0L
+    }
+
     fun chat(text: String) = send("room.chat", JSONObject().put("text", text))
+    /** Hosts: turn Pass the aux on or off. */
+    fun setPassAux(on: Boolean) = send("room.settings", JSONObject().put("passAux", on))
+    /** A thumbs-up on a listener's suggestion. */
+    fun vote(trackId: String) = send("suggestion.vote", JSONObject().put("trackId", trackId))
     fun makeDj(code: String) = send("room.role", JSONObject().put("code", code).put("role", "dj"))
     fun makeHost(code: String) = send("room.role", JSONObject().put("code", code).put("role", "host"))
     fun queue(track: Track) = control("queueAdd", JSONObject().put("track", trackJson(track)))
@@ -396,7 +474,12 @@ class RoomController(
                     RoomMember(m.optString("code"), m.optString("displayName"), m.optString("role"))
                 }
                 val you = current?.you.orEmpty()
+                val queueJson = body.optJSONArray("queue")
                 current?.copy(
+                    trackPickedBy = body.optJSONObject("track")?.let(::pickedBy),
+                    queuePickedBy = queueJson.toList(::pickedBy),
+                    history = body.optJSONArray("history").toList(::parseTrack),
+                    passAux = body.optBoolean("passAux"),
                     hostCode = body.optString("hostCode").takeIf(String::isNotBlank),
                     members = members,
                     role = members.firstOrNull { it.code == you }?.role ?: current.role,
@@ -408,6 +491,9 @@ class RoomController(
                 )
             }.also {
                 val s = _room.value ?: return@also
+                noteSong(s.track)
+                s.members.filter { it.code != s.you }.forEach { sessionPeople += it.displayName }
+                autoplayWhenQueueEnds(s)
                 val local = playback.state.value
                 if (s.track == null && s.canControl) {
                     // A new room (or one that ran dry): start it with what this phone is playing.
@@ -422,8 +508,35 @@ class RoomController(
                     s?.copy(suggestions = (s.suggestions + (body.optString("displayName") to track)).takeLast(20))
                 } ?: s
             }
+            "room.suggestion.vote" -> _room.update { s ->
+                val id = body.optString("trackId").takeIf(String::isNotBlank) ?: return@update s
+                s?.copy(votes = s.votes + (id to (s.votes[id] ?: 0) + 1))
+            }
             "error" -> Log.w("MoodifyRoom", "room error: ${body.optString("code")}")
         }
+    }
+
+    /**
+     * Rooms keep playing (IMPROVEMENT_PLAN 3.5 R3): when the queue runs out, the host's phone
+     * picks a song like the last one and starts it, marked as Autoplay. Once per song.
+     */
+    private fun autoplayWhenQueueEnds(s: RoomUiState) {
+        val track = s.track ?: return
+        val ended = !s.playing && track.durationSeconds > 0 && s.anchorPositionMs >= track.durationSeconds * 1000L - 1_500
+        if (!s.isHost || s.queue.isNotEmpty() || !ended || autoplayedAfter == track.id) return
+        autoplayedAfter = track.id
+        scope.launch {
+            val next = runCatching { radioAfter(track) }.getOrNull() ?: return@launch
+            if (_room.value?.track?.id != track.id) return@launch
+            localAction()
+            control("setTrack", JSONObject().put("track", trackJson(next)).put("autoplay", true))
+        }
+    }
+
+    private fun pickedBy(json: JSONObject): String? = when (val by = json.optString("by")) {
+        "" -> null
+        "autoplay" -> "Autoplay"
+        else -> json.optString("byName").ifBlank { by }
     }
 
     private fun send(type: String, body: JSONObject) {

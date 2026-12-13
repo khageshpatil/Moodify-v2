@@ -3,8 +3,10 @@ package com.moodify.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Celebration
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
@@ -43,12 +47,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -58,39 +63,49 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.moodify.app.data.CatalogSection
+import com.moodify.app.data.HomeFeed
 import com.moodify.app.data.LocalPlaylist
 import com.moodify.app.data.Track
+import com.moodify.app.data.social.SocialUser
 import com.moodify.app.ui.designsystem.ArtworkImage
 import com.moodify.app.ui.designsystem.AuraGlow
 import com.moodify.app.ui.designsystem.CatalogShelf
+import com.moodify.app.ui.designsystem.EqualizerBars
 import com.moodify.app.ui.designsystem.ErrorState
 import com.moodify.app.ui.designsystem.LocalMoodifyActions
 import com.moodify.app.ui.designsystem.LocalNowPlaying
+import com.moodify.app.ui.designsystem.MoodOption
 import com.moodify.app.ui.designsystem.OfflineBanner
 import com.moodify.app.ui.designsystem.QuickPicksGrid
 import com.moodify.app.ui.designsystem.SectionHeader
 import com.moodify.app.ui.designsystem.SkeletonShelf
-import com.moodify.app.ui.designsystem.musicOnly
 import com.moodify.app.ui.designsystem.isArtist
-import com.moodify.app.ui.designsystem.sharedArtwork
-import com.moodify.app.ui.designsystem.MoodOption
+import com.moodify.app.ui.designsystem.musicOnly
 import com.moodify.app.ui.designsystem.orderedMoods
 import com.moodify.app.ui.designsystem.placeholderHue
 import com.moodify.app.ui.designsystem.pressable
+import com.moodify.app.ui.designsystem.sharedArtwork
 import com.moodify.app.ui.player.PlaylistCollage
 import com.moodify.app.ui.theme.LocalArtworkColors
 import com.moodify.app.ui.theme.MoodHues
 import com.moodify.app.ui.theme.Radii
 import com.moodify.app.ui.theme.Spacing
+
+/** A friend shown in "Friends now", with the song that makes them worth showing. */
+data class HomeFriend(val user: SocialUser, val track: Track?, val listening: Boolean)
 
 /** Everything Home needs, as plain data, so the screen stays a pure function of state. */
 data class HomeUiState(
@@ -120,6 +135,10 @@ data class HomeUiState(
     val saved: List<com.moodify.app.data.CatalogItem> = emptyList(),
     /** Albums and playlists you recently played from. */
     val recent: List<com.moodify.app.data.CatalogItem> = emptyList(),
+    /** Friends listening now, or who sent you something today. */
+    val friendsNow: List<HomeFriend> = emptyList(),
+    /** "Your week in music", on Sundays and Mondays. */
+    val weekRecap: com.moodify.app.data.WeeklyRecap? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -138,6 +157,8 @@ fun HomeScreen(
     onPreview: (com.moodify.app.data.Track?) -> Unit = {},
     onOpenMood: (MoodOption) -> Unit = {},
     previewingId: String? = null,
+    onOpenFriend: (String) -> Unit = {},
+    onOpenRecap: () -> Unit = {},
 ) {
     val actions = LocalMoodifyActions.current
     val favoriteIds = com.moodify.app.ui.designsystem.LocalFavoriteIds.current
@@ -215,6 +236,12 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
+                if (state.friendsNow.isNotEmpty()) {
+                    item(key = "friendsNow") { FriendsNow(state.friendsNow, onOpenFriend) }
+                }
+                state.weekRecap?.let { recap ->
+                    item(key = "weekRecap") { WeekRecapCard(recap, onOpenRecap) }
                 }
                 if (state.keepListening.isNotEmpty()) {
                     item(key = "keepListening") {
@@ -365,7 +392,13 @@ private fun MoodRow(moods: List<MoodOption>, onMood: (MoodOption) -> Unit) {
                     .padding(horizontal = Spacing.lg),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(mood.icon, contentDescription = null, tint = mood.hue, modifier = Modifier.size(18.dp))
+                // Each mood owns a colour and a shape (IMPROVEMENT_PLAN 3.5 R4).
+                Box(
+                    Modifier.size(24.dp).clip(mood.shape).background(mood.hue),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(mood.icon, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(14.dp))
+                }
                 Spacer(Modifier.width(Spacing.sm))
                 Text(mood.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             }
@@ -459,5 +492,87 @@ private fun HomeChipRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun FriendsNow(friends: List<HomeFriend>, onOpenFriend: (String) -> Unit) {
+    Column {
+        SectionHeader(title = "Friends now")
+        Spacer(Modifier.height(Spacing.md))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = Spacing.gutter),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.lg),
+        ) {
+            items(friends, key = { it.user.code }) { friend ->
+                val status = when {
+                    friend.listening && friend.track != null -> "listening to ${friend.track.title}"
+                    friend.track != null -> "sent you ${friend.track.title}"
+                    else -> "sent you something"
+                }
+                Column(
+                    Modifier
+                        .width(72.dp)
+                        .clip(RoundedCornerShape(Radii.md))
+                        .pressable(pressedScale = 0.94f, onClick = { onOpenFriend(friend.user.code) })
+                        .semantics(mergeDescendants = true) { contentDescription = "${friend.user.displayName}, $status. Open chat" },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.size(64.dp)) {
+                        val ring = if (friend.listening) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape) else Modifier
+                        Box(ring.padding(4.dp).fillMaxSize()) {
+                            com.moodify.app.ui.social.AvatarBubble(friend.user.code, friend.user.displayName, friend.user.avatar, 56.dp)
+                        }
+                        friend.track?.let { track ->
+                            ArtworkImage(
+                                url = track.albumArtUrl,
+                                contentDescription = null,
+                                placeholderKey = track.id,
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(26.dp)
+                                    .border(2.dp, MaterialTheme.colorScheme.background, RoundedCornerShape(6.dp)),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        friend.user.displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** "Your week in music": a glance at the last 7 days; tap for the full recap and the share card. */
+@Composable
+private fun WeekRecapCard(recap: com.moodify.app.data.WeeklyRecap, onOpen: () -> Unit) {
+    val time = if (recap.minutes >= 120) "${recap.minutes / 60} h" else "${recap.minutes} min"
+    Row(
+        Modifier
+            .padding(horizontal = Spacing.gutter)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radii.lg))
+            .background(Brush.linearGradient(listOf(androidx.compose.ui.graphics.Color(0xFF5B34E8), androidx.compose.ui.graphics.Color(0xFFF97366))))
+            .pressable(pressedScale = 0.98f, onClick = onOpen)
+            .padding(Spacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Your week in music", style = MaterialTheme.typography.titleMedium, color = androidx.compose.ui.graphics.Color.White)
+            Text(
+                listOfNotNull(time, recap.topArtists.firstOrNull()?.first, "${recap.songs} songs").joinToString(" · "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.88f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text("See it", style = MaterialTheme.typography.labelLarge, color = androidx.compose.ui.graphics.Color.White)
     }
 }

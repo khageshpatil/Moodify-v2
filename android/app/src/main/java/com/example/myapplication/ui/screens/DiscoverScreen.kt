@@ -126,7 +126,9 @@ data class SearchUiState(
     val isLoadingMore: Boolean = false,
 )
 
-private val BROWSE_FILTERS = setOf("album", "artist", "playlist")
+private val BROWSE_FILTERS = setOf("album", "artist", "playlist", "podcast")
+/** Filters whose results are spoken word or video, so they aren't filtered down to music. */
+private val NON_MUSIC_FILTERS = setOf("video", "podcast", "episode")
 
 /** Same song listed twice (e.g. "Whispers of Bliss" ×2): keep the first by id, then by title + artist. */
 private fun dedupeTracks(tracks: List<com.moodify.app.data.Track>): List<com.moodify.app.data.Track> {
@@ -136,7 +138,7 @@ private fun dedupeTracks(tracks: List<com.moodify.app.data.Track>): List<com.moo
     }
 }
 
-private val FILTERS = listOf(null to "All", "song" to "Songs", "album" to "Albums", "artist" to "Artists", "playlist" to "Playlists", "video" to "Videos")
+private val FILTERS = listOf(null to "All", "song" to "Songs", "album" to "Albums", "artist" to "Artists", "playlist" to "Playlists", "video" to "Videos", "podcast" to "Podcasts", "episode" to "Episodes")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -153,6 +155,7 @@ fun SearchScreen(
     onRetry: () -> Unit,
     scrollToTopKey: Int = 0,
     onOpenMood: (com.moodify.app.ui.designsystem.MoodOption) -> Unit = {},
+    onOpenPodcasts: () -> Unit = {},
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -277,7 +280,7 @@ fun SearchScreen(
                 label = "searchMode",
             ) { shown ->
                 when (shown) {
-                    SearchMode.IDLE -> IdleSearch(state, bottomPadding, idleListState, onSubmit = submitFresh, onRemoveRecent, onClearRecents, onOpenMood)
+                    SearchMode.IDLE -> IdleSearch(state, bottomPadding, idleListState, onSubmit = submitFresh, onRemoveRecent, onClearRecents, onOpenMood, onOpenPodcasts)
                     SearchMode.SUGGESTING -> Suggestions(state, bottomPadding, onSubmit = submitFresh, onFill = onQueryChange)
                     SearchMode.RESULTS -> Box(Modifier.nestedScroll(hideKeyboardOnScroll)) {
                         Results(state, bottomPadding, listState, onRetry)
@@ -371,6 +374,7 @@ private fun IdleSearch(
     onRemoveRecent: (String) -> Unit,
     onClearRecents: () -> Unit,
     onOpenMood: (com.moodify.app.ui.designsystem.MoodOption) -> Unit,
+    onOpenPodcasts: () -> Unit = {},
 ) {
     val actions = LocalMoodifyActions.current
     // Moods are Moodify's own (same as Home); YouTube's tiles add the genres.
@@ -414,6 +418,17 @@ private fun IdleSearch(
                         }
                     }
                 }
+            }
+        }
+        // Podcasts are in (IMPROVEMENT_PLAN 3.5 R5): one way in, from Search.
+        item(key = "podcasts") {
+            Row(Modifier.padding(horizontal = Spacing.gutter)) {
+                MoodTile(
+                    title = "Podcasts",
+                    accent = androidx.compose.ui.graphics.Color(0xFF0F7B66),
+                    onClick = onOpenPodcasts,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
         item(key = "moodsHeader") { SectionHeader(title = "Moods") }
@@ -490,13 +505,13 @@ private fun Results(
 ) {
     val sections = remember(state.resultSections, state.type) {
         state.resultSections
-            .map { if (state.type == "video") it else it.musicOnly() }
+            .map { if (state.type in NON_MUSIC_FILTERS) it else it.musicOnly() }
             .filter { it.items.isNotEmpty() }
     }
     // Video shelves (live clips, TV performances, fan uploads) stay out of Songs.
     val isVideoShelf: (CatalogSection) -> Boolean = { it.title.contains("video", ignoreCase = true) || it.title.contains("episode", ignoreCase = true) }
     val tracks = remember(sections) {
-        val songSections = if (state.type == "video") sections else sections.filterNot(isVideoShelf)
+        val songSections = if (state.type == "video" || state.type == "episode") sections else sections.filterNot(isVideoShelf)
         dedupeTracks(songSections.flatMap { s -> s.items.mapNotNull { it.track } })
     }
     val videos = remember(sections, state.type) {
@@ -566,7 +581,7 @@ private fun Results(
                 item(key = "topSpacer") { Spacer(Modifier.height(Spacing.lg)) }
             }
             if (songRows.isNotEmpty()) {
-                item(key = "songsHeader") { SectionHeader(title = "Songs") }
+                item(key = "songsHeader") { SectionHeader(title = if (state.type == "episode") "Episodes" else "Songs") }
                 items(songRows, key = { "song:${it.id}" }) { track ->
                     TrackRow(
                         track = track,

@@ -65,26 +65,33 @@ import com.moodify.app.ui.designsystem.pressable
 import com.moodify.app.ui.theme.Spacing
 import java.util.Locale
 
-private val REGION_CHOICES = listOf("US", "GB", "IN", "CA", "AU", "DE", "FR", "ES", "BR", "MX", "JP", "KR")
-private val LANGUAGE_CHOICES = listOf("en" to "English", "hi" to "हिन्दी", "es" to "Español", "fr" to "Français", "de" to "Deutsch", "pt" to "Português", "ja" to "日本語", "ko" to "한국어")
+/** Languages people listen in (several at once is normal): the word mood mixes search with, and its name. */
+val MUSIC_LANGUAGE_CHOICES = listOf(
+    "hindi" to "Hindi", "punjabi" to "Punjabi", "english" to "English", "tamil" to "Tamil", "telugu" to "Telugu",
+    "bengali" to "Bengali", "marathi" to "Marathi", "gujarati" to "Gujarati", "kannada" to "Kannada", "malayalam" to "Malayalam",
+    "bhojpuri" to "Bhojpuri", "haryanvi" to "Haryanvi", "urdu" to "Urdu", "korean" to "Korean", "spanish" to "Spanish",
+)
 
 /**
- * First-run setup: a welcome, the listener's region and language (pre-filled
- * from the phone), and the moods they reach for most.
+ * First-run setup (IMPROVEMENT_PLAN 3.5 R4): a welcome, the languages you listen in (several;
+ * the country is detected, so it isn't asked), and your moods. It ends by playing your mood.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun OnboardingScreen(onFinish: (language: String, region: String, moods: List<String>) -> Unit) {
+fun OnboardingScreen(
+    onFinish: (language: String, region: String, moods: List<String>, musicLanguages: List<String>) -> Unit,
+) {
     var step by rememberSaveable { mutableIntStateOf(0) }
     val deviceLocale = remember { Locale.getDefault() }
     val context = androidx.compose.ui.platform.LocalContext.current
-    // Network/SIM country first: an English (US) phone in India should still get India's music.
     val detectedRegion = remember { com.moodify.app.data.RegionDetector.detect(context) }
-    var region by rememberSaveable { mutableStateOf(detectedRegion) }
-    var language by rememberSaveable {
-        mutableStateOf(deviceLocale.language.lowercase().takeIf { it.isNotBlank() } ?: "en")
+    // The app's language follows the phone; the country is detected (network, then SIM).
+    val language = remember { deviceLocale.language.lowercase().takeIf { it.isNotBlank() } ?: "en" }
+    val musicLanguages = remember {
+        mutableStateListOf<String>().apply { addAll(com.moodify.app.data.MoodMix.defaultLanguages(detectedRegion)) }
     }
     val moods = remember { mutableStateListOf<String>() }
+    val finish = { onFinish(language, com.moodify.app.data.SettingsStore.AUTOMATIC_REGION, moods.toList(), musicLanguages.toList()) }
 
     BackHandler(enabled = step > 0) { step-- }
 
@@ -114,18 +121,18 @@ fun OnboardingScreen(onFinish: (language: String, region: String, moods: List<St
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     when (current) {
                         0 -> WelcomeStep()
-                        1 -> RegionStep(region, language, onRegion = { region = it }, onLanguage = { language = it })
+                        1 -> LanguagesStep(musicLanguages)
                         else -> MoodStep(moods)
                     }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (step == 2) {
-                    TextButton(onClick = { onFinish(language, if (region == detectedRegion) com.moodify.app.data.SettingsStore.AUTOMATIC_REGION else region, moods.toList()) }) { Text("Skip") }
+                    TextButton(onClick = { moods.clear(); finish() }) { Text("Skip") }
                 }
                 Spacer(Modifier.weight(1f))
                 Button(
-                    onClick = { if (step < 2) step++ else onFinish(language, if (region == detectedRegion) com.moodify.app.data.SettingsStore.AUTOMATIC_REGION else region, moods.toList()) },
+                    onClick = { if (step < 2) step++ else finish() },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.xxl, vertical = 16.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 ) {
@@ -133,7 +140,8 @@ fun OnboardingScreen(onFinish: (language: String, region: String, moods: List<St
                         when (step) {
                             0 -> "Get started"
                             1 -> "Continue"
-                            else -> if (moods.isEmpty()) "Start listening" else "Start listening · ${moods.size}"
+                            // Setup ends in music: the first mood you picked starts playing.
+                            else -> moods.firstOrNull()?.let { id -> MoodOptions.firstOrNull { it.id == id }?.let { "Play ${it.label}" } } ?: "Start listening"
                         },
                         style = MaterialTheme.typography.titleSmall,
                     )
@@ -185,7 +193,7 @@ private fun WelcomeStep() {
         )
         Spacer(Modifier.height(Spacing.lg))
         Text(
-            "Tell Moodify how you feel and it finds the soundtrack — then keeps it going with songs you'll love.",
+            "Pick a mood and get a mix from the artists and languages you play, then keep it going with songs you'll love.",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -194,30 +202,25 @@ private fun WelcomeStep() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RegionStep(region: String, language: String, onRegion: (String) -> Unit, onLanguage: (String) -> Unit) {
-    val regions = remember(region) { (listOf(region) + REGION_CHOICES).distinct() }
+private fun LanguagesStep(selected: MutableList<String>) {
     Column(Modifier.fillMaxWidth().padding(top = Spacing.xxl)) {
-        Text("Where are you listening?", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+        Text("What languages do you listen in?", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
         Spacer(Modifier.height(Spacing.xs))
         Text(
-            "Charts, new releases and search follow your country and language.",
+            "Pick as many as you like. Your mood mixes use them.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(Spacing.xl))
-        Text("Country", style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(Spacing.sm))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            regions.forEach { code ->
-                FilterChip(selected = region == code, onClick = { onRegion(code) }, label = { Text("${flag(code)} $code") }, shape = CircleShape)
-            }
-        }
-        Spacer(Modifier.height(Spacing.lg))
-        Text("Language", style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(Spacing.sm))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            LANGUAGE_CHOICES.forEach { (code, name) ->
-                FilterChip(selected = language == code, onClick = { onLanguage(code) }, label = { Text(name) }, shape = CircleShape)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            MUSIC_LANGUAGE_CHOICES.forEach { (key, name) ->
+                val on = key in selected
+                FilterChip(
+                    selected = on,
+                    onClick = { if (on) selected.remove(key) else selected.add(key) },
+                    label = { Text(name) },
+                    shape = CircleShape,
+                )
             }
         }
     }
@@ -230,7 +233,7 @@ private fun MoodStep(selected: MutableList<String>) {
         Text("What moves you?", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
         Spacer(Modifier.height(Spacing.xs))
         Text(
-            "Pick a few moods. They'll sit up front on Home.",
+            "Pick a few. They sit up front on Home, and the first one plays when you're done.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -275,8 +278,4 @@ private fun MoodStep(selected: MutableList<String>) {
     }
 }
 
-private fun flag(code: String): String {
-    if (code.length != 2) return ""
-    val base = 0x1F1E6 - 'A'.code
-    return code.uppercase().map { String(Character.toChars(base + it.code)) }.joinToString("")
-}
+

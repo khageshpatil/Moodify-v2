@@ -77,3 +77,13 @@ While Moodify is open on another screen, a new message shows as a small in-app b
 - **Not in v1:**
   - Read receipts and typing indicators are optional and off. They aren't built.
   - There is no forward secrecy. See `SOCIAL_AND_WEB_DESIGN.md` §8.
+
+## 5. Replies, read receipts and "Ask to join" (IMPROVEMENT_PLAN 3.5 R3)
+
+| type | fields | notes |
+|---|---|---|
+| `text` | `replyTo {mid, text}` (optional) | A reply quotes up to 200 characters of the message it answers. Older apps show the text without the quote. |
+| `read` | `upTo` (ms since 1970) | You have read their messages sent up to `upTo`. Sent once per new message, only while the conversation is on screen. Their app shows ✓✓ Read. Never shown as a message. |
+| `join` | none | "Ask to join": you'd like to listen together. Their app offers "Start a room". |
+
+Apps that don't know a type skip it (§1), so these are safe to send to older versions.

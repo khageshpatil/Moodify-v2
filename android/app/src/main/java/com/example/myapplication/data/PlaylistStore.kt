@@ -109,7 +109,7 @@ class PlaylistStore(
         id = id,
         name = name,
         tracks = rows.mapNotNull { row ->
-            runCatching { gson.fromJson(row.trackJson, Track::class.java) }.getOrNull()
+            runCatching { gson.fromJson(row.trackJson, Track::class.java).withCleanTitle() }.getOrNull()
         },
         isPinned = isPinned,
     )

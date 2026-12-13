@@ -77,14 +77,8 @@ class MoodViewModel(savedStateHandle: SavedStateHandle) : ViewModel() {
     fun load() {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, error = null) }
-            val songs = async {
-                runCatching {
-                    repository.searchCatalog(mood.query, "song").sections
-                        .flatMap { section -> section.items.mapNotNull { it.track } }
-                        .distinctBy { it.id }
-                        .take(30)
-                }
-            }
+            // Your mix: the mood searched with your top artists and languages (IMPROVEMENT_PLAN 3.5 R4).
+            val songs = async { runCatching { AppGraph.moodMixer.mix(mood.query, mood.keyword) } }
             val shelves = async { runCatching { catalogShelves() } }
             val songResult = songs.await()
             val shelfResult = shelves.await()
@@ -136,7 +130,7 @@ fun MoodScreen(
     val songs = state.songs
     DetailScaffold(
         title = mood.label,
-        subtitle = if (songs.isNotEmpty()) "Songs and playlists for this mood" else "",
+        subtitle = if (songs.isNotEmpty()) "Your ${mood.label.lowercase()} mix, from the artists and languages you play" else "",
         eyebrow = "Mood",
         heroArtworkUrl = songs.firstOrNull()?.albumArtUrl,
         bottomPadding = bottomPadding,
@@ -147,8 +141,8 @@ fun MoodScreen(
             Box(
                 Modifier
                     .size(196.dp)
-                    .shadow(28.dp, RoundedCornerShape(Radii.xl), ambientColor = mood.hue, spotColor = mood.hue)
-                    .clip(RoundedCornerShape(Radii.xl))
+                    .shadow(28.dp, mood.shape, ambientColor = mood.hue, spotColor = mood.hue)
+                    .clip(mood.shape)
                     // Opaque base first: a see-through gradient let the shadow show through as a square.
                     .background(mood.hue)
                     .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.18f), Color.Black.copy(alpha = 0.30f)))),
@@ -178,6 +172,11 @@ fun MoodScreen(
                             queueContext = songs,
                             modifier = Modifier.padding(horizontal = Spacing.gutter - Spacing.sm),
                         )
+                    }
+                }
+                if (state.shelves.isNotEmpty()) {
+                    item(key = "freshHeader") {
+                        SectionHeader(title = "Fresh for ${mood.label}", eyebrow = "From YouTube Music", modifier = Modifier.padding(top = Spacing.xl))
                     }
                 }
                 items(state.shelves, key = { "shelf:${it.id}:${it.title}" }) { section ->

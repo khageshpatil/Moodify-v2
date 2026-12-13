@@ -297,6 +297,9 @@ class InnerTubeCatalogClient(
         "albums", "album" -> "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"
         "artists", "artist" -> "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"
         "playlists", "playlist" -> "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D"
+        // Podcasts (IMPROVEMENT_PLAN 3.5 R5): the same filter shape with YouTube Music's podcast/episode codes.
+        "podcasts", "podcast" -> "EgWKAQJQAWoKEAkQChAFEAMQBA%3D%3D"
+        "episodes", "episode" -> "EgWKAQJIAWoKEAkQChAFEAMQBA%3D%3D"
         else -> null
     }
 
@@ -380,7 +383,7 @@ internal object CatalogRendererParser {
         val author = rawAuthor.removeSuffix(" - Topic").trim()
         return Track(
             id = id,
-            title = title,
+            title = TrackTitles.clean(title, author),
             artist = author.ifBlank { "Unknown artist" },
             albumArtUrl = thumbnailUrl(details.opt("thumbnail")),
             durationSeconds = details.optString("lengthSeconds").toIntOrNull() ?: 0,
@@ -471,7 +474,7 @@ internal object CatalogRendererParser {
         val (artistId, albumId) = bylineLinks(renderer)
         return Track(
             id = videoId,
-            title = title,
+            title = TrackTitles.clean(title, artist),
             artist = artist,
             album = album,
             albumArtUrl = thumbnailUrl(renderer.opt("thumbnail")),
@@ -886,8 +889,17 @@ internal object CatalogRendererParser {
             renderer.optJSONObject("playNavigationEndpoint")
                 ?.optJSONObject("watchEndpoint")
                 ?.optString("videoId"),
+            // Podcast episode cards (musicMultiRowListItemRenderer) keep it in onTap.
+            renderer.optJSONObject("onTap")
+                ?.optJSONObject("watchEndpoint")
+                ?.optString("videoId"),
         )
         val endpoint = parseEndpoint(renderer)
+        // Podcasts (IMPROVEMENT_PLAN 3.5 R5): episodes play like songs; shows open like albums.
+        val isEpisode = findRenderer(renderer.opt("onTap") ?: renderer.opt("navigationEndpoint"), "watchEndpointMusicConfig")
+            ?.optString("musicVideoType") == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
+            endpoint?.browseId?.startsWith("MPED") == true
+        val showName = text(renderer.opt("secondTitle"))
         val id = videoId ?: endpoint?.browseId ?: endpoint?.videoId ?: return null
         val title = firstNonBlank(
             text(renderer.opt("title")),
@@ -899,15 +911,20 @@ internal object CatalogRendererParser {
             text(renderer.opt("subtitle")),
         )
         val artist = firstNonBlank(
+            showName.takeIf { isEpisode },
             artistFromPlayLabel(renderer, title),
             artistFromMetadata(metadata),
             text(renderer.opt("subtitle")),
             flexColumnText(renderer, 1),
         ) ?: "Unknown artist"
-        val album = firstNonBlank(
-            flexColumnText(renderer, 2)?.takeUnless { looksLikeStats(it) || isSpokenDurationOrDate(it) },
-            albumFromMetadata(metadata, artist),
-        ).orEmpty()
+        val album = if (isEpisode) {
+            "Episode"
+        } else {
+            firstNonBlank(
+                flexColumnText(renderer, 2)?.takeUnless { looksLikeStats(it) || isSpokenDurationOrDate(it) },
+                albumFromMetadata(metadata, artist),
+            ).orEmpty()
+        }
         val artwork = thumbnailUrl(
             renderer.opt("thumbnail")
                 ?: renderer.opt("thumbnailRenderer")
@@ -919,9 +936,13 @@ internal object CatalogRendererParser {
                 fixedColumnText(renderer),
                 durationFromMetadata(metadata),
             ),
-        )
+        ).takeIf { it > 0 }
+            ?: parseSpokenDuration(text(findRenderer(renderer.opt("playbackProgress"), "durationText")))
         val type = when {
+            isEpisode && videoId != null -> "episode"
             videoId != null -> "track"
+            endpoint?.pageType?.contains("PODCAST", ignoreCase = true) == true -> "podcast"
+            endpoint?.browseId?.startsWith("MPSP") == true -> "podcast"
             endpoint?.pageType?.contains("ARTIST", ignoreCase = true) == true -> "artist"
             endpoint?.pageType?.contains("ALBUM", ignoreCase = true) == true -> "album"
             endpoint?.pageType?.contains("PLAYLIST", ignoreCase = true) == true -> "playlist"
@@ -933,7 +954,8 @@ internal object CatalogRendererParser {
             val (artistId, albumId) = bylineLinks(renderer)
             Track(
                 id = it,
-                title = title,
+                // Episode titles are written by people, not uploaders: keep them whole.
+                title = if (isEpisode) title else TrackTitles.clean(title, artist),
                 artist = artist,
                 album = album,
                 albumArtUrl = artwork,
@@ -945,7 +967,7 @@ internal object CatalogRendererParser {
         return CatalogItem(
             type = type,
             id = id,
-            title = title,
+            title = track?.title ?: title,
             artworkUrl = artwork,
             track = track,
             endpoint = endpoint,
@@ -1385,6 +1407,21 @@ private val DISPLAY_DATE = Regex(
  * accessibility labels ("3 minutes, 49 seconds") and "added on" dates
  * ("May 31, 2026") that playlist rows place in artist/album columns.
  */
+/** "1 hr 5 min", "3 min 26 sec" (podcast cards) in seconds; 0 when it isn't one. */
+internal fun parseSpokenDuration(value: String?): Int {
+    val text = value?.replace("•", " ")?.trim().orEmpty()
+    val parts = Regex("(\\d+)\\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\\b", RegexOption.IGNORE_CASE).findAll(text).toList()
+    if (parts.isEmpty()) return 0
+    return parts.sumOf { match ->
+        val amount = match.groupValues[1].toInt()
+        when (match.groupValues[2].lowercase().first()) {
+            'h' -> amount * 3600
+            'm' -> amount * 60
+            else -> amount
+        }
+    }
+}
+
 internal fun isSpokenDurationOrDate(value: String): Boolean {
     val text = value.trim()
     return SPOKEN_DURATION.matches(text) || DISPLAY_DATE.matches(text)

@@ -23,6 +23,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -159,14 +166,31 @@ fun TrackActionsSheet(
     /** Shown only when the song links to its album. */
     onOpenAlbum: (() -> Unit)? = null,
     onSendToFriend: (() -> Unit)? = null,
+    /** Friends to send to in one tap, most recent chat first (at most five are shown). */
+    sendTargets: List<com.moodify.app.data.social.SocialUser> = emptyList(),
+    onSendTo: (com.moodify.app.data.social.SocialUser) -> Unit = {},
+    /** No friends yet: share a link that plays this song and offers to add you. */
+    onInviteWithSong: (() -> Unit)? = null,
+    onShowSimilar: (() -> Unit)? = null,
     extraActions: @Composable (dismiss: () -> Unit) -> Unit = {},
 ) {
     val context = LocalContext.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = Spacing.md)) {
+        Column(Modifier.navigationBarsPadding().padding(bottom = Spacing.md).verticalScroll(rememberScrollState())) {
             SheetHeader(track)
-            Spacer(Modifier.height(Spacing.sm))
+            if (sendTargets.isNotEmpty()) {
+                SendToRow(
+                    friends = sendTargets.take(5),
+                    onSend = { friend -> onDismiss(); onSendTo(friend) },
+                    onMore = onSendToFriend?.let { more -> { onDismiss(); more() } },
+                )
+            } else {
+                Spacer(Modifier.height(Spacing.sm))
+            }
             SheetAction(Icons.Rounded.PlaylistPlay, "Play next", { onPlayNext(); onDismiss() })
+            if (onShowSimilar != null) {
+                SheetAction(Icons.Rounded.AllInclusive, "Similar music", { onDismiss(); onShowSimilar() })
+            }
             SheetAction(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue", { onAddToQueue(); onDismiss() })
             SheetAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "Save to playlist", onSaveToPlaylist)
             SheetAction(
@@ -184,11 +208,73 @@ fun TrackActionsSheet(
             if (onOpenAlbum != null) {
                 SheetAction(Icons.Rounded.Album, "Go to album", { onOpenAlbum(); onDismiss() })
             }
-            if (onSendToFriend != null) {
-                SheetAction(Icons.Rounded.Group, "Send to a friend", { onDismiss(); onSendToFriend() })
+            when {
+                sendTargets.isNotEmpty() -> Unit
+                onInviteWithSong != null -> SheetAction(Icons.Rounded.PersonAdd, "Invite a friend with this song", { onDismiss(); onInviteWithSong() })
+                onSendToFriend != null -> SheetAction(Icons.Rounded.Group, "Send to a friend", { onDismiss(); onSendToFriend() })
             }
             SheetAction(Icons.Rounded.Share, "Share", { shareTrack(context, track); onDismiss() })
             extraActions(onDismiss)
+        }
+    }
+}
+
+/** "Send to": one tap on a friend sends the song (with Undo in the snackbar). */
+@Composable
+private fun SendToRow(
+    friends: List<com.moodify.app.data.social.SocialUser>,
+    onSend: (com.moodify.app.data.social.SocialUser) -> Unit,
+    onMore: (() -> Unit)?,
+) {
+    Column(Modifier.padding(top = Spacing.sm, bottom = Spacing.sm)) {
+        Text(
+            "SEND TO",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Spacing.xl, vertical = Spacing.xs),
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = Spacing.lg),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            items(friends, key = { it.code }) { friend ->
+                Column(
+                    Modifier
+                        .width(68.dp)
+                        .clip(RoundedCornerShape(Radii.md))
+                        .pressable(pressedScale = 0.92f, haptic = true) { onSend(friend) }
+                        .padding(vertical = Spacing.xs)
+                        .semantics(mergeDescendants = true) { contentDescription = "Send to ${friend.displayName}" },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    com.moodify.app.ui.social.AvatarBubble(friend.code, friend.displayName, friend.avatar, 48.dp)
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(friend.displayName, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (onMore != null) {
+                item(key = "more") {
+                    Column(
+                        Modifier
+                            .width(68.dp)
+                            .clip(RoundedCornerShape(Radii.md))
+                            .pressable(pressedScale = 0.92f, onClick = onMore)
+                            .padding(vertical = Spacing.xs)
+                            .semantics(mergeDescendants = true) { contentDescription = "Send to someone else" },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Rounded.MoreHoriz, contentDescription = null) }
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text("More", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
     }
 }
@@ -295,6 +381,9 @@ fun QueueSheet(
     onRemove: (Int) -> Unit,
     onClear: () -> Unit,
     onSaveAsPlaylist: (String) -> Unit,
+    /** Songs like the one playing (YouTube Music's related), so the queue never runs dry. */
+    similar: List<Track> = emptyList(),
+    onAddSimilar: (Track) -> Unit = {},
 ) {
     val current = state.currentTrack ?: return
     val start = (state.currentIndex + 1).coerceAtLeast(0)
@@ -405,6 +494,30 @@ fun QueueSheet(
                                 )
                             },
                         )
+                    }
+                }
+                val queuedIds = state.queue.mapTo(HashSet()) { it.id }
+                val more = similar.filterNot { it.id in queuedIds }.take(10)
+                if (more.isNotEmpty()) {
+                    item(key = "similarHeader") {
+                        Text(
+                            "SIMILAR TO ${current.title.uppercase()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = Spacing.xl, end = Spacing.xl, top = Spacing.lg, bottom = Spacing.xs),
+                        )
+                    }
+                    items(more, key = { "similar:${it.id}" }) { track ->
+                        Row(Modifier.fillMaxWidth().height(rowHeight), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) {
+                                QueueRow(track = track, isCurrent = false, isPlaying = false, height = rowHeight, onClick = { onAddSimilar(track) })
+                            }
+                            IconButton(onClick = { onAddSimilar(track) }, modifier = Modifier.padding(end = Spacing.sm)) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add ${track.title} to the queue")
+                            }
+                        }
                     }
                 }
             }
@@ -526,10 +639,11 @@ fun PlayerMoreSheet(
     onSaveToPlaylist: () -> Unit,
     onMoreByArtist: () -> Unit,
     onStartRadio: () -> Unit = {},
-    onShowRelated: () -> Unit = {},
+    /** Download moved here from the player's bottom row (which now has Similar and Send). */
+    onDownload: () -> Unit = {},
     onOpenSleepTimer: () -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
-    /** "Listening room · ID" or "Following Ravi" while in one; null otherwise. */
+    /** "Listening room · ID" or "Listening along with Ravi" while in one; null otherwise. */
     roomLabel: String? = null,
     onListenTogether: (() -> Unit)? = null,
 ) {
@@ -545,7 +659,12 @@ fun PlayerMoreSheet(
             Spacer(Modifier.height(Spacing.sm))
             SheetAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "Save to playlist", onSaveToPlaylist)
             SheetAction(Icons.Rounded.Radio, "Start radio from this song", { onStartRadio(); onDismiss() })
-            SheetAction(Icons.Rounded.AllInclusive, "Similar music", { onShowRelated(); onDismiss() })
+            val downloaded = track.id in state.downloadedTrackIds
+            when {
+                downloaded -> SheetAction(Icons.Rounded.DownloadDone, "Downloaded", onDismiss, tint = MaterialTheme.colorScheme.primary)
+                state.isDownloading -> SheetAction(Icons.Rounded.Download, state.downloadProgress?.let { "Downloading… $it%" } ?: "Downloading…", onDismiss)
+                else -> SheetAction(Icons.Rounded.Download, "Download", { onDownload(); onDismiss() })
+            }
             SheetAction(Icons.Rounded.Person, "Go to artist", { onMoreByArtist(); onDismiss() })
             SheetAction(Icons.Rounded.Share, "Share", { shareTrack(context, track); onDismiss() })
             onListenTogether?.let { open ->

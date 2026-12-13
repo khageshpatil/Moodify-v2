@@ -1,7 +1,8 @@
 import { normalizeCode } from '@social/identity.mjs';
-import { Check, Copy, Download, MessageCircle, Share2, UserPlus, Users } from 'lucide-react';
+import { Check, Copy, Download, MessageCircle, Play, Share2, UserPlus, Users } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { usePlayer } from '../PlayerContext';
 import { APK_URL, appIntentLink, inviteLink, isAndroid } from '../links';
 import { EmptyState } from '../ui';
 import { useSocial, type SocialUser } from './SocialProvider';
@@ -21,6 +22,34 @@ export function GetTheApp({ path }: { path: string }) {
   );
 }
 
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/**
+ * "Invite a friend with this song" links carry the song (?song=ID&t=title&a=artist): show it
+ * first and let the visitor play it straight away. A song makes a better invitation than a code.
+ */
+function SharedSong() {
+  const [params] = useSearchParams();
+  const player = usePlayer();
+  const id = params.get('song') ?? '';
+  if (!VIDEO_ID.test(id)) return null;
+  const title = (params.get('t') || 'A song').slice(0, 120);
+  const artist = (params.get('a') || '').slice(0, 120);
+  const art = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  const play = () => player.playTrack({ id, title, artist, album: '', albumArt: art, duration: 0, provider: 'youtube-music', providerId: id });
+  return (
+    <div className="aura-card aura-row" style={{ gap: 12, marginBottom: 16 }}>
+      <img src={art} alt="" width={64} height={64} style={{ borderRadius: 12, objectFit: 'cover', flex: 'none' }} />
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div className="type-label-medium aura-muted">Your friend sent you</div>
+        <div className="type-title-medium aura-ellipsis">{title}</div>
+        {artist && <div className="type-body-small aura-muted aura-ellipsis">{artist}</div>}
+      </div>
+      <button className="aura-btn aura-btn-primary" onClick={play} aria-label={`Play ${title}`}><Play size={18} fill="currentColor" />Play</button>
+    </div>
+  );
+}
+
 /** /add/MOOD-…: a friend's invite link, for people with or without Moodify. */
 export function InviteScreen() {
   const { code: raw = '' } = useParams();
@@ -31,6 +60,7 @@ export function InviteScreen() {
   return (
     <div className="aura-page" style={{ maxWidth: 560 }}>
       <div className="aura-glow" />
+      {code && <SharedSong />}
       {!code ? (
         <EmptyState icon={<Users />} title="This invite link is broken" message="Part of the code is missing. Ask your friend to send the link again."
           action={<Link to="/friends" className="aura-btn aura-btn-tonal" style={{ marginTop: 12 }}>Go to Friends</Link>} />
@@ -48,6 +78,8 @@ export function InviteScreen() {
 /** No code yet: get the app, or make a code here and carry on. */
 function Newcomer({ code }: { code: string }) {
   const social = useSocial();
+  // Keep ?song=… so the app plays it too.
+  const { search } = useLocation();
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,7 +100,7 @@ function Newcomer({ code }: { code: string }) {
           <div className="type-label-medium aura-muted">Their code</div>
           <div className="type-title-large aura-mono" style={{ color: 'var(--aura-primary)' }}>{code}</div>
         </div>
-        <GetTheApp path={`add/${code}`} />
+        <GetTheApp path={`add/${code}${search}`} />
       </div>
       <form className="aura-card" style={{ display: 'grid', gap: 12 }} onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <div className="type-title-medium">{isAndroid() ? 'Or use Moodify on the web' : 'Use Moodify on the web'}</div>

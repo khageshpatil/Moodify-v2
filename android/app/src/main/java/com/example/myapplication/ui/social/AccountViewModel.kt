@@ -63,8 +63,14 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
 
     private fun notifySocial() = com.moodify.app.AppGraph.social.identityChanged()
 
-    fun create(displayName: String) = work {
+    /** Saved before the friends connection opens, so it starts with the person's choice. */
+    private suspend fun saveSharingChoice(share: Boolean) {
+        runCatching { com.moodify.app.AppGraph.settingsStore.setShareListening(share) }
+    }
+
+    fun create(displayName: String, shareListening: Boolean) = work {
         val name = cleanName(displayName) ?: return@work fail("Pick a name with 2–24 characters.")
+        saveSharingChoice(shareListening)
         var identity = MoodifyIdentity.create()
         withContext(Dispatchers.IO) { store.save(identity, name, backedUp = false) }
         val stored = store.load() ?: return@work fail("Couldn't save your identity on this phone.")
@@ -81,12 +87,13 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         notifySocial()
     }
 
-    fun restore(recoveryKey: String, displayName: String) = work {
+    fun restore(recoveryKey: String, displayName: String, shareListening: Boolean) = work {
         val seed = try {
             words.decode(recoveryKey)
         } catch (e: RecoveryException) {
             return@work fail(e.message ?: "Those words don't look right.")
         }
+        saveSharingChoice(shareListening)
         val identity = MoodifyIdentity.fromSeed(seed)
         // Only used if the server doesn't know this identity yet.
         val name = cleanName(displayName) ?: "Moodify listener"

@@ -46,6 +46,10 @@ data class FriendPresence(
     val atServerMs: Long = 0,
     val receivedAtMs: Long = System.currentTimeMillis(),
     val lastSeenAtSeconds: Long? = null,
+    /** They let friends listen along (friends.md §4.3); off: you can still play their song. */
+    val allowAlong: Boolean = true,
+    /** They are listening along to you right now (only you are told). */
+    val listeningAlong: Boolean = false,
 )
 
 /** A song or collection a friend sent you (decrypted on this phone). */
@@ -68,11 +72,18 @@ data class SocialState(
     val registered: Boolean = false,
     val connected: Boolean = false,
     val lists: FriendLists = FriendLists(),
+    /** [lists] came from the server at least once; until then an empty list means "don't know yet". */
+    val friendsLoaded: Boolean = false,
     val presence: Map<String, FriendPresence> = emptyMap(),
     val shared: List<SharedItem> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
+    /** Friends typing to you right now: code to when the hint expires (ms). */
+    val typing: Map<String, Long> = emptyMap(),
 )
+
+/** A quick reaction from a friend you listen along with, floated over the cover. */
+data class AlongReaction(val from: String, val emoji: String, val atMs: Long = System.currentTimeMillis())
 
 /**
  * Everything social on this phone (M2): the live connection to your hub,
@@ -113,6 +124,16 @@ class SocialRepository(
     private var foreground = false
     private var backoffMs = INITIAL_BACKOFF_MS
     @Volatile private var shareListening = true
+    /** "Let friends listen along" (Settings › Friends). */
+    @Volatile private var allowAlong = true
+    /** The friend you listen along to right now, or null; only they are told. */
+    @Volatile private var alongWith: String? = null
+    /** Friends you hide from: they see you offline. */
+    @Volatile private var hiddenFrom: List<String> = emptyList()
+    private var lastTypingSentAt = 0L
+    private val _reactions = kotlinx.coroutines.flow.MutableSharedFlow<AlongReaction>(extraBufferCapacity = 8)
+    /** Reactions from friends listening along with you, or the friend you listen along to. */
+    val reactions: kotlinx.coroutines.flow.SharedFlow<AlongReaction> = _reactions
 
     private val _state = MutableStateFlow(SocialState(serverConfigured = client.isConfigured))
     val state: StateFlow<SocialState> = _state.asStateFlow()
@@ -241,6 +262,36 @@ class SocialRepository(
         }
     }
 
+    fun setAllowAlong(enabled: Boolean) {
+        if (allowAlong == enabled) return
+        allowAlong = enabled
+        sendPresence()
+    }
+
+    /** Called by the room controller when you start or stop listening along to [code]. */
+    fun setListenAlongWith(code: String?) {
+        if (alongWith == code) return
+        alongWith = code
+        sendPresence()
+    }
+
+    fun setHiddenFrom(codes: List<String>) {
+        if (hiddenFrom == codes) return
+        hiddenFrom = codes
+        send("settings.update", JSONObject().put("hiddenFrom", org.json.JSONArray(codes)))
+    }
+
+    /** A live "typing…" hint to [code]; sent at most every 3 s, never stored. */
+    fun sendTyping(code: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastTypingSentAt < 3_000) return
+        lastTypingSentAt = now
+        send("chat.typing", JSONObject().put("to", code))
+    }
+
+    /** A quick reaction to [code] while one of you listens along to the other. */
+    fun react(code: String, emoji: String) = send("along.react", JSONObject().put("to", code).put("emoji", emoji))
+
     fun setShareListening(enabled: Boolean) {
         shareListening = enabled
         send("settings.update", JSONObject().put("sharing", enabled))
@@ -257,11 +308,16 @@ class SocialRepository(
     // ── Friends ─────────────────────────────────────────────────────────────
 
     suspend fun refresh() {
-        val token = token() ?: return
         _state.update { it.copy(loading = true) }
+        val token = token() ?: run {
+            // Signed out, or the server couldn't be reached: say so rather than show an empty list.
+            val unreachable = identity != null && client.isConfigured
+            _state.update { it.copy(loading = false, error = if (unreachable) "Couldn't reach Moodify." else it.error) }
+            return
+        }
         try {
             val lists = client.friends(token)
-            _state.update { it.copy(lists = lists, loading = false, error = null) }
+            _state.update { it.copy(friendsLoaded = true, lists = lists, loading = false, error = null) }
             fetchInbox()
         } catch (e: CancellationException) {
             throw e
@@ -314,16 +370,40 @@ class SocialRepository(
         activeThread = peer
         if (peer != null) {
             notifier.cancel(peer)
-            scope.launch { runCatching { chat.markRead(peer) } }
+            scope.launch {
+                runCatching { chat.markRead(peer) }
+                sendReadReceipt(peer)
+            }
         }
     }
 
-    suspend fun sendText(to: SocialUser, text: String) {
+    /** [replyTo]: the message being answered, quoted with the reply. */
+    suspend fun sendText(to: SocialUser, text: String, replyTo: ChatMessageEntity? = null) {
         val clean = text.trim().take(SharePayload.MAX_TEXT)
         if (clean.isEmpty()) return
         val mid = SharePayload.newMid()
-        chat.insert(ChatMessageEntity(mid, to.code, fromMe = true, kind = "text", body = clean, sentAtMs = System.currentTimeMillis(), status = STATUS_SENDING, read = true))
-        deliver(to, mid, SharePayload.text(clean, mid))
+        val quote = replyTo?.let { it.mid to ChatNotifier.quote(it) }
+        chat.insert(ChatMessageEntity(
+            mid, to.code, fromMe = true, kind = "text", body = clean, sentAtMs = System.currentTimeMillis(), status = STATUS_SENDING, read = true,
+            replyToMid = quote?.first, replyToText = quote?.second,
+        ))
+        deliver(to, mid, SharePayload.text(clean, mid, quote))
+    }
+
+    /** "Ask to join": tells [to] you'd like to listen together; they can start a room. */
+    suspend fun askToJoin(to: SocialUser) = sendCard(to, "join") { SharePayload.join(it) }
+
+    /**
+     * Read receipts (chat.md §1): once you've seen their newest message, tell them, once per
+     * message. Sent only while the conversation is on screen.
+     */
+    private suspend fun sendReadReceipt(peer: String) {
+        val friend = _state.value.lists.friends.firstOrNull { it.code == peer } ?: return
+        val last = runCatching { chat.lastIncomingAt(peer) }.getOrNull() ?: return
+        val key = KEY_RECEIPT_PREFIX + peer
+        if (last <= prefs.getLong(key, 0)) return
+        prefs.edit().putLong(key, last).apply()
+        runCatching { send(friend, SharePayload.read(last)) }
     }
 
     private suspend fun sendCard(to: SocialUser, kind: String, payload: (String) -> String) {
@@ -388,7 +468,20 @@ class SocialRepository(
     suspend fun syncInBackground() {
         if (identity == null) reloadIdentity()
         fetchInbox()
+        notifyNewRequests()
         runLibrarySync()
+    }
+
+    /** A notification for each friend request that arrived while the app was closed, once. */
+    private suspend fun notifyNewRequests() {
+        val token = token() ?: return
+        val lists = runCatching { client.friends(token) }.getOrNull() ?: return
+        _state.update { it.copy(friendsLoaded = true, lists = lists) }
+        val shown = prefs.getStringSet(KEY_NOTIFIED_REQUESTS, emptySet()).orEmpty()
+        val fresh = lists.incoming.filterNot { it.code in shown }
+        fresh.forEach { notifier.showRequest(it.code, it.displayName, it.note) }
+        // Keep only requests still waiting, so a new request from the same person notifies again.
+        prefs.edit().putStringSet(KEY_NOTIFIED_REQUESTS, lists.incoming.mapTo(HashSet()) { it.code }).apply()
     }
 
     // ── Library sync (sync.md) ──────────────────────────────────────────────
@@ -470,7 +563,7 @@ class SocialRepository(
             checkedIn = true
             var friends = _state.value.lists.friends
             if (messages.any { m -> friends.none { it.code == (m.to ?: m.from) } }) {
-                friends = runCatching { client.friends(token) }.getOrNull()?.also { lists -> _state.update { it.copy(lists = lists) } }?.friends ?: friends
+                friends = runCatching { client.friends(token) }.getOrNull()?.also { lists -> _state.update { it.copy(friendsLoaded = true, lists = lists) } }?.friends ?: friends
             }
             val shared = mutableListOf<SharedItem>()
             for (message in messages) {
@@ -486,7 +579,13 @@ class SocialRepository(
                     applyReaction(parsed.reactionTarget, if (own) me.code else friend.code, parsed.emoji.orEmpty())
                     continue
                 }
+                if (parsed.readUpTo != null) {
+                    // Their receipt marks your messages read; your own copy (from another device) changes nothing.
+                    if (!own) runCatching { chat.markReadByThem(friend.code, parsed.readUpTo) }
+                    continue
+                }
                 val kind = when {
+                    parsed.join -> "join"
                     parsed.text != null -> "text"
                     parsed.roomId != null -> "room"
                     parsed.track != null -> "track"
@@ -499,6 +598,8 @@ class SocialRepository(
                     body = parsed.text ?: plain, sentAtMs = message.sentAtSeconds * 1000,
                     status = if (own) STATUS_SENT else STATUS_RECEIVED,
                     read = own || activeThread == friend.code,
+                    replyToMid = parsed.replyToMid,
+                    replyToText = parsed.replyToText,
                 )
                 val isNew = runCatching { chat.insert(entity) }.getOrDefault(-1L) != -1L
                 if (own) {
@@ -559,6 +660,7 @@ class SocialRepository(
             backoffMs = INITIAL_BACKOFF_MS
             _state.update { it.copy(connected = true) }
             if (!shareListening) send("settings.update", JSONObject().put("sharing", false))
+            if (hiddenFrom.isNotEmpty()) send("settings.update", JSONObject().put("hiddenFrom", org.json.JSONArray(hiddenFrom)))
             sendPresence()
             syncClock()
             requestLibrarySync()
@@ -606,6 +708,15 @@ class SocialRepository(
                 _state.update { it.copy(presence = it.presence + (code to parsePresence(body))) }
             }
             "friend.request", "friend.accepted", "friend.removed", "friend.updated" -> refresh()
+            "chat.typing" -> {
+                val from = body.optString("from").takeIf(String::isNotBlank) ?: return
+                _state.update { it.copy(typing = it.typing + (from to System.currentTimeMillis() + TYPING_SHOWN_MS)) }
+            }
+            "along.react" -> {
+                val from = body.optString("from").takeIf(String::isNotBlank) ?: return
+                val emoji = body.optString("emoji").takeIf { it.isNotBlank() && it.length <= 16 } ?: return
+                _reactions.tryEmit(AlongReaction(from, emoji))
+            }
             "msg.new" -> fetchInbox()
             "sync.changed" -> requestLibrarySync()
         }
@@ -629,6 +740,8 @@ class SocialRepository(
             positionMs = p?.optLong("positionMs") ?: 0,
             atServerMs = p?.optLong("at") ?: 0,
             lastSeenAtSeconds = if (body.isNull("lastSeenAt")) null else body.optLong("lastSeenAt"),
+            allowAlong = p?.optBoolean("allowAlong", true) ?: true,
+            listeningAlong = body.optBoolean("listeningAlong"),
         )
     }
 
@@ -667,7 +780,11 @@ class SocialRepository(
                     .put("durationMs", track.durationSeconds * 1000L)
                     .put("positionMs", livePositionMs().coerceAtLeast(0))
                     .put("playing", s.isPlaying)
-                    .apply { if (seek) put("seek", true) }
+                    .put("allowAlong", allowAlong)
+                    .apply {
+                        if (seek) put("seek", true)
+                        alongWith?.let { put("alongWith", it) }
+                    }
             }
             lastPresenceAt = System.currentTimeMillis()
             send("presence.update", body)
@@ -733,6 +850,8 @@ class SocialRepository(
     companion object {
         const val TAG = "MoodifySocial"
         const val INITIAL_BACKOFF_MS = 2_000L
+        /** How long a "typing…" hint shows without another one. */
+        const val TYPING_SHOWN_MS = 6_000L
         const val MAX_BACKOFF_MS = 60_000L
         const val BACKGROUND_GRACE_MS = 30_000L
         /** A position jump bigger than this (beyond normal playing) is a seek. */
@@ -749,6 +868,9 @@ class SocialRepository(
         const val STATUS_SENT = "sent"
         const val STATUS_FAILED = "failed"
         const val STATUS_RECEIVED = "received"
+        const val STATUS_READ = "read"
+        const val KEY_RECEIPT_PREFIX = "receipt_"
+        const val KEY_NOTIFIED_REQUESTS = "notified_requests"
     }
 }
 
@@ -770,8 +892,19 @@ object SharePayload {
         .put("album", track.album).put("artworkUrl", track.albumArtUrl).put("durationSeconds", track.durationSeconds)
         .apply { track.artistId?.let { put("artistId", it) } }
 
-    fun text(text: String, mid: String = newMid()): String =
-        envelope("text", mid).put("text", text.take(MAX_TEXT)).toString()
+    /** [replyTo]: the message this answers (its mid) and a short quote of it. */
+    fun text(text: String, mid: String = newMid(), replyTo: Pair<String, String>? = null): String =
+        envelope("text", mid).put("text", text.take(MAX_TEXT))
+            .apply { replyTo?.let { (target, quote) -> put("replyTo", JSONObject().put("mid", target).put("text", quote.take(MAX_QUOTE))) } }
+            .toString()
+
+    /** A read receipt: you have read their messages up to [upTo] (ms since 1970). */
+    fun read(upTo: Long, mid: String = newMid()): String = envelope("read", mid).put("upTo", upTo).toString()
+
+    /** "Ask to join": you'd like to listen together with them. */
+    fun join(mid: String = newMid()): String = envelope("join", mid).toString()
+
+    const val MAX_QUOTE = 200
 
     /** [emoji] empty removes your reaction. */
     fun reaction(target: String, emoji: String, mid: String = newMid()): String =
@@ -809,6 +942,12 @@ object SharePayload {
         val type: String = "",
         /** A shared playlist: its name and songs. */
         val playlist: SharedPlaylist? = null,
+        val replyToMid: String? = null,
+        val replyToText: String? = null,
+        /** A read receipt: they read your messages up to this time (ms). */
+        val readUpTo: Long? = null,
+        /** "Ask to join": they want to listen together. */
+        val join: Boolean = false,
     )
 
     data class SharedPlaylist(val name: String, val tracks: List<Track>)
@@ -823,7 +962,16 @@ object SharePayload {
         val type = json.optString("type")
         val mid = json.optString("mid").takeIf { it.matches(MID) }
         val parsed = when (type) {
-            "text" -> json.optString("text").take(MAX_TEXT).takeIf { it.isNotBlank() }?.let { Parsed(text = it) }
+            "text" -> json.optString("text").take(MAX_TEXT).takeIf { it.isNotBlank() }?.let { text ->
+                val reply = json.optJSONObject("replyTo")
+                Parsed(
+                    text = text,
+                    replyToMid = reply?.optString("mid")?.takeIf { it.matches(MID) },
+                    replyToText = reply?.optString("text")?.take(MAX_QUOTE)?.takeIf { it.isNotBlank() },
+                )
+            }
+            "read" -> json.optLong("upTo").takeIf { it > 0 }?.let { Parsed(readUpTo = it) }
+            "join" -> Parsed(join = true)
             "reaction" -> {
                 val target = json.optString("target").takeIf { it.matches(MID) } ?: return null
                 val emoji = json.optString("emoji")

@@ -1,5 +1,7 @@
 package com.moodify.app.ui
 
+import com.moodify.app.data.withCleanTitle
+import com.moodify.app.data.isSpokenWord
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -57,6 +59,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             // Before the first read, so the first catalogue load already uses the right country.
             runCatching { settingsStore.migrateRegionToAutomatic() }
+            runCatching {
+                settingsStore.migrateShareListeningDefault {
+                    // Reading the identity prefs file touches disk; first start only.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.moodify.app.data.social.IdentityStore(getApplication()).exists()
+                    }
+                }
+            }
             settingsStore.settings.collect { settings ->
                 _appSettings.value = settings
                 _settingsReady.value = true
@@ -181,11 +191,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshForYou() {
         forYouJob?.cancel()
         forYouJob = viewModelScope.launch {
-            val mostPlayed = runCatching { playbackManager.mostPlayedTracks(12) }.getOrDefault(emptyList())
+            // Seeds are music only: a podcast's radio is more podcasts.
+            val mostPlayed = runCatching { playbackManager.mostPlayedTracks(12) }.getOrDefault(emptyList()).filterNot { it.isSpokenWord }
             val seeds = com.moodify.app.data.QuickPicksRecommender.pickSeeds(
                 mostPlayed = mostPlayed,
-                recent = historyTracks.value,
-                liked = favoriteTracks.value,
+                recent = historyTracks.value.filterNot { it.isSpokenWord },
+                liked = favoriteTracks.value.filterNot { it.isSpokenWord },
             )
             launch { loadPersonalShelves() }
             if (seeds.isEmpty()) return@launch
@@ -203,7 +214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _favoriteRecords,
         _knownTracks,
     ) { records, known ->
-        records.mapNotNull { record -> (record.track ?: known[record.trackId])?.copy(isFavorite = true) }
+        records.mapNotNull { record -> (record.track ?: known[record.trackId])?.withCleanTitle()?.copy(isFavorite = true) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _isLoading = MutableStateFlow(false)
@@ -295,6 +306,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            // Only real stored settings (after the sharing migration) reach the friends
+            // connection, so an existing sharer never briefly shows as offline to friends.
+            settingsReady.first { it }
             appSettings.collect { settings ->
                 AppGraph.catalogLocale = CatalogLocale(settings.language, settings.region).normalized()
                 playbackManager.autoplayEnabled = settings.autoplay
@@ -303,7 +317,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 playbackManager.audioQualityWifi = settings.audioQualityWifi
                 playbackManager.pauseHistory = settings.pauseHistory
                 playbackManager.setSkipSilence(settings.skipSilence)
-                AppGraph.social.setShareListening(settings.shareListening)
+                AppGraph.social.setShareListening(settings.sharingAt(System.currentTimeMillis()))
+                AppGraph.social.setAllowAlong(settings.allowListenAlong)
+                AppGraph.social.setHiddenFrom(settings.hiddenFrom)
+                privateEndJob?.cancel()
+                val pauseLeft = settings.privateUntilMs - System.currentTimeMillis()
+                if (settings.shareListening && pauseLeft > 0) {
+                    // "Listen privately for 1 hour" ends by itself.
+                    privateEndJob = viewModelScope.launch {
+                        kotlinx.coroutines.delay(pauseLeft)
+                        settingsStore.setPrivateUntil(0)
+                    }
+                }
                 com.moodify.app.player.DownloadWorker.wifiOnly = settings.downloadOnWifiOnly
                 playbackManager.setLocale(settings.language, settings.region)
             }
@@ -633,11 +658,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _listeningStats = MutableStateFlow(com.moodify.app.data.ListeningStats())
     val listeningStats: StateFlow<com.moodify.app.data.ListeningStats> = _listeningStats.asStateFlow()
 
+    /** "Your week in music" (IMPROVEMENT_PLAN 3.5 R5), from the last 7 days of history. */
+    val weeklyRecap: StateFlow<com.moodify.app.data.WeeklyRecap?> = playbackManager.observeListeningHistory()
+        .map { entries -> com.moodify.app.data.WeeklyRecap.build(entries.map { it.track to it.playedAtMs }, System.currentTimeMillis()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     fun loadListeningStats() {
         viewModelScope.launch {
             val plays = runCatching { playbackManager.playCounts(500) }.getOrDefault(emptyList())
             _listeningStats.value = com.moodify.app.data.ListeningStats.from(plays)
         }
+    }
+
+    private var privateEndJob: Job? = null
+
+    fun setAllowListenAlong(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAllowListenAlong(enabled) }
+    }
+
+    /** "Listen privately for 1 hour"; [hours] 0 ends it now. */
+    fun listenPrivately(hours: Int) {
+        viewModelScope.launch {
+            settingsStore.setPrivateUntil(if (hours <= 0) 0 else System.currentTimeMillis() + hours * 3_600_000L)
+        }
+    }
+
+    fun setHiddenFrom(code: String, hidden: Boolean) {
+        viewModelScope.launch { settingsStore.setHiddenFrom(code, hidden) }
     }
 
     fun setShareListening(enabled: Boolean) {
@@ -817,8 +864,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsStore.setNormalizeVolume(enabled) }
     }
 
-    fun completeOnboarding(language: String, region: String, moods: List<String>) {
-        viewModelScope.launch { settingsStore.completeOnboarding(language, region, moods) }
+    fun completeOnboarding(language: String, region: String, moods: List<String>, musicLanguages: List<String> = emptyList()) {
+        viewModelScope.launch {
+            settingsStore.completeOnboarding(language, region, moods, musicLanguages)
+            // Setup ends in music (IMPROVEMENT_PLAN 3.5 R4): the first mood picked starts playing.
+            moods.firstOrNull()?.let(::playMood)
+        }
+    }
+
+    /** Plays [moodId]'s personal mix: the mood searched with your top artists and languages. */
+    fun playMood(moodId: String) {
+        val mood = com.moodify.app.ui.designsystem.MoodOptions.firstOrNull { it.id == moodId } ?: return
+        viewModelScope.launch {
+            val mix = runCatching { AppGraph.moodMixer.mix(mood.query, mood.keyword) }.getOrNull().orEmpty()
+            if (mix.isEmpty()) {
+                say("Couldn't load ${mood.label}. Try again from Home.")
+                return@launch
+            }
+            playTrack(mix.first(), mix, source = "${mood.label} mix")
+        }
+    }
+
+    fun setMusicLanguages(languages: List<String>) {
+        viewModelScope.launch { settingsStore.setMusicLanguages(languages) }
     }
 
     /** Plays [track] and keeps going with its radio mix. */
@@ -983,6 +1051,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Saves the whole queue as a new playlist. */
+    /** Saves [tracks] as a new playlist called [name] (the listening-session card). */
+    fun savePlaylistOf(name: String, tracks: List<Track>) {
+        val normalized = name.trim()
+        if (tracks.isEmpty() || normalized.isBlank()) return
+        viewModelScope.launch {
+            val playlist = playlistStore.create(normalized)
+            tracks.forEach { playlistStore.addTrack(playlist.id, it) }
+            say("Saved ${tracks.size} songs to $normalized")
+        }
+    }
+
     fun saveQueueAsPlaylist(name: String) {
         val queue = playbackState.value.queue
         val normalized = name.trim()
@@ -1093,10 +1172,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val personalShelves: StateFlow<PersonalShelves> = _personalShelves.asStateFlow()
 
     private suspend fun loadPersonalShelves() {
-        val mostPlayed = runCatching { playbackManager.mostPlayedTracks(40) }.getOrDefault(emptyList())
+        val mostPlayed = runCatching { playbackManager.mostPlayedTracks(40) }.getOrDefault(emptyList()).filterNot { it.isSpokenWord }
         val threeWeeksAgo = System.currentTimeMillis() - 21L * 24 * 60 * 60 * 1000
         val forgotten = runCatching { playbackManager.forgottenTracks(threeWeeksAgo, minPlays = 2, limit = 12) }
-            .getOrDefault(emptyList())
+            .getOrDefault(emptyList()).filterNot { it.isSpokenWord }
         // The artist the listener plays most (by first-billed name).
         val topArtist = mostPlayed
             .mapNotNull { track -> com.moodify.app.data.QuickPicksRanker.artistKeys(track.artist).firstOrNull()?.let { it to track } }

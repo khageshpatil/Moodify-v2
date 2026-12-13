@@ -133,3 +133,12 @@ Following is a one-way room with no server room: a friend's "listening now" (`fr
 - **Stopping:** pressing play or pause yourself, picking another song, or "Stop following". If the friend goes offline or stops sharing, the follower pauses and says so, and picks up again when they're back.
 - **Privacy:** nothing new is shared. A follower sees only what friends already see; the friend isn't told they're being followed.
 - **Clients:** Android `data/social/Rooms.kt` (`followFriend`), the web `src/aura/social/RoomProvider.tsx` (`followFriend`). Started from a friend's card under "Listening now".
+
+## 8. Rooms built around the music (IMPROVEMENT_PLAN 3.5 R3)
+
+- **Picked by.** The room sets `by` (a member's code, or `"autoplay"`) and `byName` on the playing song and on every queued one. Clients show "picked by Ravi".
+- **Pass the aux.** The host sends `room.settings {passAux: true|false}`. While it's on, every member can `queueAdd` (removing stays with the host and DJs), and the queue takes one pick per person in turn, keeping each person's own order. `room.state` carries `passAux`.
+- **Autoplay.** The server can't reach YouTube, so when the queue runs out the host's app picks a song like the last one and sends `setTrack {track, autoplay: true}`. It shows as picked by Autoplay.
+- **Earlier.** `room.state.history` holds the last 3 songs played (oldest first), so people who join see what they missed.
+- **Thumbs-up.** Anyone can send `suggestion.vote {trackId}`; the room broadcasts `room.suggestion.vote {trackId, from}`.
+- **Session card.** When you leave a room after at least one song and two minutes (or stop listening along after ten minutes), your app shows who you listened with and what played, with "Save as playlist". Nothing about it is sent anywhere.

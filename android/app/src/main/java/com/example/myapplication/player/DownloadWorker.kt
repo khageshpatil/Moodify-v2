@@ -1,5 +1,6 @@
 package com.moodify.app.player
 
+import com.moodify.app.data.withCleanTitle
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
 import androidx.work.Constraints
@@ -94,7 +95,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     .mapNotNull { info ->
                         val json = info.tags.firstOrNull { it.startsWith(TRACK_TAG_PREFIX) }?.removePrefix(TRACK_TAG_PREFIX)
                             ?: return@mapNotNull null
-                        val track = runCatching { gson.fromJson(json, Track::class.java) }.getOrNull() ?: return@mapNotNull null
+                        val track = runCatching { gson.fromJson(json, Track::class.java).withCleanTitle() }.getOrNull() ?: return@mapNotNull null
                         ActiveDownload(
                             track = track,
                             progress = info.progress.getInt(KEY_PROGRESS, -1).takeIf { it >= 0 },

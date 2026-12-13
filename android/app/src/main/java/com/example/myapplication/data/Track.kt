@@ -21,6 +21,15 @@ data class Track(
 
 private val CREDIT_SEPARATORS = Regex("""\s*(?:,|&|/|;|\bfeat\.?|\bft\.?|\bx\b|\band\b|\bwith\b)\s*""", RegexOption.IGNORE_CASE)
 
+/** A podcast episode, not music (the parser marks episodes with album "Episode"). */
+val Track.isSpokenWord: Boolean get() = album.trim().lowercase() in SPOKEN_WORD_ALBUMS
+
+private val SPOKEN_WORD_ALBUMS = setOf("episode", "podcast")
+
+/** This song with its title cleaned (TrackTitles): for songs saved before titles were cleaned. Episode titles stay whole. */
+fun Track.withCleanTitle(): Track =
+    if (isSpokenWord) this else TrackTitles.clean(title, artist).let { if (it == title) this else copy(title = it) }
+
 /** The first name in an artist credit: "Arijit Singh, Pritam & Amitabh" -> "Arijit Singh". */
 fun primaryArtist(credit: String): String =
     credit.split(CREDIT_SEPARATORS).map(String::trim).firstOrNull(String::isNotBlank) ?: credit.trim()

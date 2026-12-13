@@ -76,6 +76,10 @@ data class RoomActions(
     val onNext: () -> Unit,
     val onQueue: (Track) -> Unit,
     val onGetCode: () -> Unit,
+    /** Hosts: Pass the aux on or off. */
+    val onPassAux: (Boolean) -> Unit = {},
+    /** A thumbs-up on a listener's suggestion. */
+    val onVote: (Track) -> Unit = {},
 )
 
 /**
@@ -119,7 +123,7 @@ fun ListeningRoomSheet(
 private fun Following(room: RoomUiState, onStop: () -> Unit) {
     val name = room.followingName.orEmpty()
     Column(Modifier.padding(horizontal = Spacing.gutter), verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
-        Text("Following $name", style = MaterialTheme.typography.titleLarge)
+        Text("Listening along with $name", style = MaterialTheme.typography.titleLarge)
         Text(
             room.error ?: "Your player mirrors $name's: the same song at the same moment. Play or pause yourself to stop.",
             style = MaterialTheme.typography.bodyMedium,
@@ -194,7 +198,7 @@ private fun InRoom(room: RoomUiState, friends: List<SocialUser>, actions: RoomAc
                                 !room.connected -> room.error ?: "Connecting…"
                                 room.isHost -> "You're the host"
                                 room.role == "dj" -> "You're a DJ"
-                                else -> "Following the host"
+                                else -> "Listening"
                             },
                         )
                     },
@@ -228,7 +232,13 @@ private fun InRoom(room: RoomUiState, friends: List<SocialUser>, actions: RoomAc
                         Text(if (room.playing) "Playing for everyone" else "Paused", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOfNotNull(track.artist, room.trackPickedBy?.let { "picked by $it" }).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 if (room.canControl && room.queue.isNotEmpty()) {
                     IconButton(onClick = actions.onNext) { Icon(Icons.Rounded.SkipNext, contentDescription = "Play next in room") }
@@ -240,19 +250,42 @@ private fun InRoom(room: RoomUiState, friends: List<SocialUser>, actions: RoomAc
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        // Pass the aux: everyone adds songs, one pick per person in turn (rooms.md §6).
+        if (room.isHost) {
+            Row(Modifier.fillMaxWidth().padding(top = Spacing.md), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pass the aux", style = MaterialTheme.typography.titleSmall)
+                    Text("Everyone adds songs; the queue takes turns.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                androidx.compose.material3.Switch(checked = room.passAux, onCheckedChange = actions.onPassAux)
+            }
+        } else if (room.passAux) {
+            Text("Pass the aux is on: add songs from any song's menu, and the queue takes turns.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = Spacing.md))
+        }
+
         // Up next
         if (room.queue.isNotEmpty()) {
             SheetHeading("Up next · ${room.queue.size}")
-            room.queue.take(10).forEach { track -> TrackLine(track, label = null) }
+            room.queue.take(10).forEachIndexed { index, track ->
+                TrackLine(track, label = room.queuePickedBy.getOrNull(index)?.let { "picked by $it" })
+            }
         }
 
-        // Suggestions from listeners (hosts and DJs can add them)
-        if (room.canControl && room.suggestions.isNotEmpty()) {
+        // Earlier in this room: what joiners missed.
+        if (room.history.isNotEmpty()) {
+            SheetHeading("Earlier")
+            room.history.reversed().forEach { track -> TrackLine(track, label = null) }
+        }
+
+        // Suggestions from listeners: hosts and DJs add them; everyone can give a thumbs-up.
+        if (room.suggestions.isNotEmpty()) {
             SheetHeading("Suggested")
             room.suggestions.takeLast(5).reversed().forEach { (name, track) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { TrackLine(track, label = "from $name") }
-                    TextButton(onClick = { actions.onQueue(track) }) { Text("Add") }
+                    val votes = room.votes[track.id] ?: 0
+                    Column(Modifier.weight(1f)) { TrackLine(track, label = "from $name" + if (votes > 0) " · 👍 $votes" else "") }
+                    TextButton(onClick = { actions.onVote(track) }) { Text("👍") }
+                    if (room.canControl) TextButton(onClick = { actions.onQueue(track) }) { Text("Add") }
                 }
             }
         }

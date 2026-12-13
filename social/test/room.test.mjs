@@ -126,3 +126,64 @@ test("the host's own player anchors the clock: no start delay, exact resume poin
   r.tick(1000);
   assert.equal(r.room.snapshot().positionMs, 5150);
 });
+
+test('every song says who picked it; the host can mark autoplay picks', () => {
+  const r = setup();
+  const host = r.connect('MOOD-AAAA-AAAA', 'Asha');
+  const dj = r.connect('MOOD-BBBB-BBBB', 'Ravi');
+  r.send(host, 'room.role', { code: 'MOOD-BBBB-BBBB', role: 'dj' });
+  r.send(host, 'room.control', { action: 'setTrack', track: song('aaaaaaaaaaa') });
+  r.send(dj, 'room.control', { action: 'queueAdd', track: song('bbbbbbbbbbb') });
+  const state = r.last(host, 'room.state');
+  assert.equal(state.track.by, 'MOOD-AAAA-AAAA');
+  assert.equal(state.track.byName, 'Asha');
+  assert.equal(state.queue[0].byName, 'Ravi');
+  assert.equal(state.track.allowAlong, undefined);
+  r.send(host, 'room.control', { action: 'setTrack', track: song('ccccccccccc'), autoplay: true });
+  assert.equal(r.last(host, 'room.state').track.by, 'autoplay');
+});
+
+test('pass the aux: everyone adds, one pick per person in turn', () => {
+  const r = setup();
+  const host = r.connect('MOOD-AAAA-AAAA', 'Asha');
+  const ravi = r.connect('MOOD-BBBB-BBBB', 'Ravi');
+  const meera = r.connect('MOOD-CCCC-CCCC', 'Meera');
+  // Off: a listener's add is only a suggestion.
+  r.send(ravi, 'room.control', { action: 'queueAdd', track: song('r1r1r1r1r1r') });
+  assert.equal(r.last(host, 'room.suggestion').track.trackId, 'r1r1r1r1r1r');
+  r.send(ravi, 'room.settings', { passAux: true });
+  assert.equal(r.last(ravi, 'error').code, 'not_allowed');
+  r.send(host, 'room.settings', { passAux: true });
+  r.send(ravi, 'room.control', { action: 'queueAdd', track: song('r1r1r1r1r1r') });
+  r.send(ravi, 'room.control', { action: 'queueAdd', track: song('r2r2r2r2r2r') });
+  r.send(meera, 'room.control', { action: 'queueAdd', track: song('m1m1m1m1m1m') });
+  r.send(host, 'room.control', { action: 'queueAdd', track: song('a1a1a1a1a1a') });
+  assert.deepEqual(r.last(host, 'room.state').queue.map((t) => t.trackId), ['r1r1r1r1r1r', 'm1m1m1m1m1m', 'a1a1a1a1a1a', 'r2r2r2r2r2r']);
+  // Listeners still can't remove.
+  r.send(meera, 'room.control', { action: 'queueRemove', index: 0 });
+  assert.equal(r.last(host, 'room.state').queue.length, 4);
+});
+
+test('joiners see the last three songs', () => {
+  const r = setup();
+  const host = r.connect('MOOD-AAAA-AAAA', 'Asha');
+  for (const id of ['11111111111', '22222222222', '33333333333', '44444444444', '55555555555']) {
+    r.send(host, 'room.control', { action: 'setTrack', track: song(id) });
+  }
+  const guest = r.connect('MOOD-BBBB-BBBB', 'Ravi');
+  assert.deepEqual(r.last(guest, 'room.state').history.map((t) => t.trackId), ['22222222222', '33333333333', '44444444444']);
+});
+
+test('thumbs-up on a suggestion reaches the room', () => {
+  const r = setup();
+  const host = r.connect('MOOD-AAAA-AAAA', 'Asha');
+  const ravi = r.connect('MOOD-BBBB-BBBB', 'Ravi');
+  r.send(ravi, 'suggestion.vote', { trackId: 'r1r1r1r1r1r' });
+  assert.deepEqual(r.last(host, 'room.suggestion.vote'), { trackId: 'r1r1r1r1r1r', from: 'MOOD-BBBB-BBBB' });
+});
+
+test('rooms saved before pass the aux existed still load', () => {
+  const room = createRoom({ roomId: 'OLD123', sockets: () => [], initial: { roomId: 'OLD123', hostCode: null, track: null, playing: false, anchorPositionMs: 0, anchorServerTime: 0, queue: [], version: 3 } });
+  assert.equal(room.snapshot().passAux, false);
+  assert.deepEqual(room.snapshot().history, []);
+});

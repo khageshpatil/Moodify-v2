@@ -90,4 +90,24 @@ class SharePayloadTest {
         // A playlist with no playable songs isn't shown.
         assertNull(SharePayload.parse("""{"v":1,"type":"playlist","mid":"mid-0002-abcd","playlist":{"name":"x","tracks":[{"id":"bad"}]}}"""))
     }
+
+    @Test
+    fun repliesQuoteTheMessageTheyAnswer() {
+        val parsed = SharePayload.parse(SharePayload.text("Same!", "mid-0003-abcd", "mid-0001-abcd" to "This song though"))!!
+        assertEquals("Same!", parsed.text)
+        assertEquals("mid-0001-abcd", parsed.replyToMid)
+        assertEquals("This song though", parsed.replyToText)
+        // A plain text has no reply; a malformed reply id is dropped.
+        assertNull(SharePayload.parse(SharePayload.text("hi"))!!.replyToMid)
+        assertNull(SharePayload.parse("""{"v":1,"type":"text","mid":"mid-0004-abcd","text":"x","replyTo":{"mid":"bad id!","text":"q"}}""")!!.replyToMid)
+    }
+
+    @Test
+    fun readReceiptsAndJoinRequests() {
+        assertEquals(1_700_000_000_000L, SharePayload.parse(SharePayload.read(1_700_000_000_000L))!!.readUpTo)
+        assertNull(SharePayload.parse("""{"v":1,"type":"read","mid":"mid-0005-abcd","upTo":0}"""))
+        val join = SharePayload.parse(SharePayload.join())!!
+        assertEquals(true, join.join)
+        assertEquals("join", join.type)
+    }
 }

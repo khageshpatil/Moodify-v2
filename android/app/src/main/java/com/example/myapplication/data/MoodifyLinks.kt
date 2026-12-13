@@ -5,8 +5,11 @@ import java.net.URLDecoder
 
 /** Something a link to Moodify itself points at. */
 sealed interface MoodifyLink {
-    /** A friend's invite; [code] is as written in the link (not yet normalised). */
-    data class AddFriend(val code: String) : MoodifyLink
+    /**
+     * A friend's invite; [code] is as written in the link (not yet normalised). [song] is set when
+     * the invite came with a song ("Invite a friend with this song"): play it as well.
+     */
+    data class AddFriend(val code: String, val song: SongRef? = null) : MoodifyLink
     data class Room(val roomId: String) : MoodifyLink
     /** A message notification: open the conversation with [code]. */
     data class Chat(val code: String) : MoodifyLink
@@ -30,6 +33,12 @@ object MoodifyLinks {
     )
 
     fun addFriend(code: String) = "$WEB/add/$code"
+
+    /** An invite that also plays [song] (on the web and in the app). Title and artist ride along so the web needs no lookup. */
+    fun addFriendWithSong(code: String, song: SongRef): String =
+        "$WEB/add/$code?song=${song.id}&t=${encode(song.title.take(120))}&a=${encode(song.artist.take(120))}"
+
+    private fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     fun room(roomId: String) = "$WEB/room/$roomId"
 
     fun parse(link: String?): MoodifyLink? {
@@ -43,7 +52,7 @@ object MoodifyLinks {
         }
         val id = parts.getOrNull(1) ?: return null
         return when (parts.first().lowercase()) {
-            "add" -> MoodifyLink.AddFriend(id)
+            "add" -> MoodifyLink.AddFriend(id, songFrom(query(uri.rawQuery)))
             "room" -> MoodifyLink.Room(id)
             // Only the app makes these, so they never come as web links.
             "chat" -> if (web) null else MoodifyLink.Chat(id)
@@ -55,6 +64,13 @@ object MoodifyLinks {
     /** The code in a friend link somewhere in [text] (a scanned QR, pasted text), or null. */
     fun friendCodeIn(text: String): String? = FRIEND_LINK.find(text)?.groupValues?.get(1)
 
+    private val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
+
+    private fun songFrom(params: Map<String, String>): SongRef? {
+        val id = params["song"]?.takeIf { VIDEO_ID.matches(it) } ?: return null
+        return SongRef(id, params["t"].orEmpty().take(120), params["a"].orEmpty().take(120))
+    }
+
     private fun segments(path: String?): List<String> = path.orEmpty().split('/').filter(String::isNotBlank)
 
     private fun query(raw: String?): Map<String, String> =
@@ -62,4 +78,14 @@ object MoodifyLinks {
             val key = pair.substringBefore('=', "").takeIf(String::isNotBlank) ?: return@mapNotNull null
             key to runCatching { URLDecoder.decode(pair.substringAfter('='), "UTF-8") }.getOrDefault("")
         }.toMap()
+}
+
+/** A song carried by a link: enough to show and play it before any catalogue lookup. */
+data class SongRef(val id: String, val title: String, val artist: String) {
+    fun toTrack() = Track(
+        id = id,
+        title = title.ifBlank { "Shared song" },
+        artist = artist.ifBlank { "Unknown artist" },
+        albumArtUrl = "https://i.ytimg.com/vi/$id/hqdefault.jpg",
+    )
 }

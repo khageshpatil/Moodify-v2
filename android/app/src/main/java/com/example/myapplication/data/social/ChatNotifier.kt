@@ -47,6 +47,25 @@ class ChatNotifier(private val context: Context) {
         runCatching { NotificationManagerCompat.from(context).notify(TAG, peer.hashCode(), notification) }
     }
 
+    /** "Ravi wants to be friends": opens the Add dialog with their code, where accepting is one tap. */
+    fun showRequest(code: String, name: String, note: String?) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        ensureChannel()
+        val open = Intent(Intent.ACTION_VIEW, Uri.parse("moodify://add/$code"), context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("$name wants to be friends")
+            .setContentText(note?.takeIf(String::isNotBlank) ?: "Open Moodify to accept")
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(context, ("req" + code).hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(TAG, ("req" + code).hashCode(), notification) }
+    }
+
     fun cancel(peer: String) {
         synchronized(recent) { recent.remove(peer) }
         NotificationManagerCompat.from(context).cancel(TAG, peer.hashCode())
@@ -78,7 +97,18 @@ class ChatNotifier(private val context: Context) {
             "collection" -> "💿 ${parsed.collection?.title.orEmpty()}"
             "playlist" -> "📃 ${parsed.playlist?.name.orEmpty()}"
             "room" -> "🎧 Invited you to listen together"
+            "join" -> "🎧 Wants to listen together"
             else -> "New message"
         }
+
+        /** A short quote of [message] for a reply. */
+        fun quote(message: ChatMessageEntity): String = when (message.kind) {
+            "text" -> message.body
+            "track" -> "🎵 " + (SharePayload.parse(message.body)?.track?.title ?: "A song")
+            "collection" -> "💿 " + (SharePayload.parse(message.body)?.collection?.title ?: "An album")
+            "playlist" -> "📃 " + (SharePayload.parse(message.body)?.playlist?.name ?: "A playlist")
+            "room" -> "🎧 Listen together"
+            else -> "Message"
+        }.take(SharePayload.MAX_QUOTE)
     }
 }

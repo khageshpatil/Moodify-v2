@@ -54,6 +54,7 @@ class MoodifyMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (message.data["kind"] == "message") InboxWorker.runNow(applicationContext)
+        // "message": fetch the inbox; "request": someone asked to be your friend (friends.md §3).
+        if (message.data["kind"] in setOf("message", "request")) InboxWorker.runNow(applicationContext)
     }
 }
