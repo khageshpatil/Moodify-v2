@@ -137,6 +137,10 @@ class SettingsActions(
     val onImportBackup: (android.net.Uri) -> Unit = {},
     val onOpenAccount: () -> Unit = {},
     val onShareListening: (Boolean) -> Unit = {},
+    val onAllowListenAlong: (Boolean) -> Unit = {},
+    val onMusicLanguages: (List<String>) -> Unit = {},
+    /** Hours to stay private; 0 ends it now. */
+    val onListenPrivately: (Int) -> Unit = {},
 )
 
 /** The last crash report kept on the device, if any. */
@@ -194,6 +198,44 @@ fun SettingsScreen(
                     settings.shareListening,
                     actions.onShareListening,
                     description = "Friends see the song you're playing. Off: you look offline to them.",
+                )
+                if (settings.shareListening) {
+                    ToggleRow(
+                        "Let friends listen along",
+                        settings.allowListenAlong,
+                        actions.onAllowListenAlong,
+                        description = "Their player follows yours, and you see who's listening along. Off: they can still play the song.",
+                    )
+                    val privateUntil = settings.privateUntilMs.takeIf { it > System.currentTimeMillis() }
+                    PickerRow(
+                        label = if (privateUntil != null) "Listening privately" else "Listen privately for 1 hour",
+                        value = if (privateUntil != null) {
+                            "Until " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(privateUntil)) + " · tap to share again"
+                        } else {
+                            "You look offline to friends for an hour"
+                        },
+                        onClick = { actions.onListenPrivately(if (privateUntil != null) 0 else 1) },
+                    )
+                }
+            }
+        }
+
+        item(key = "languages") {
+            var picking by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+            val names = MUSIC_LANGUAGE_CHOICES.toMap()
+            val effective = settings.musicLanguages.ifEmpty { com.moodify.app.data.MoodMix.defaultLanguages(settings.region) }
+            SettingsGroup("Your music") {
+                PickerRow(
+                    label = "Languages you listen in",
+                    value = effective.joinToString(", ") { names[it] ?: it.replaceFirstChar(Char::uppercase) }.ifBlank { "Pick a few for your mood mixes" },
+                    onClick = { picking = true },
+                )
+            }
+            if (picking) {
+                MusicLanguagesDialog(
+                    initial = effective,
+                    onSave = { actions.onMusicLanguages(it); picking = false },
+                    onDismiss = { picking = false },
                 )
             }
         }
@@ -595,6 +637,31 @@ private fun AudioQualitySheet(
 }
 
 /** A setting that shows its value and opens a picker. */
+/** "Languages you listen in": several at once; mood mixes search with them. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun MusicLanguagesDialog(initial: List<String>, onSave: (List<String>) -> Unit, onDismiss: () -> Unit) {
+    val chosen = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf<String>().apply { addAll(initial) } }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Languages you listen in") },
+        text = {
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                MUSIC_LANGUAGE_CHOICES.forEach { (key, name) ->
+                    val on = key in chosen
+                    androidx.compose.material3.FilterChip(
+                        selected = on,
+                        onClick = { if (on) chosen.remove(key) else chosen.add(key) },
+                        label = { Text(name) },
+                    )
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onSave(chosen.toList()) }) { Text("Save") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 @Composable
 private fun PickerRow(label: String, value: String, onClick: () -> Unit) {
     Row(

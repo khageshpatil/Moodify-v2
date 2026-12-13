@@ -34,6 +34,12 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -95,11 +101,27 @@ fun ChatScreen(
     pickLiked: List<Track> = emptyList(),
     pickRecent: List<Track> = emptyList(),
     onSendPlaylist: (String, List<Track>) -> Unit = { _, _ -> },
+    onReply: (String, ChatMessageEntity) -> Unit = { text, _ -> onSend(text) },
+    onTyping: () -> Unit = {},
 ) {
     val actions = LocalMoodifyActions.current
     var picking by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<ChatMessageEntity?>(null) }
+    var replyTo by remember { mutableStateOf<ChatMessageEntity?>(null) }
+    val clock by androidx.compose.runtime.produceState(System.currentTimeMillis(), state.typingUntil) {
+        while (value < state.typingUntil) { kotlinx.coroutines.delay(500); value = System.currentTimeMillis() }
+    }
+    val typingShown = clock < state.typingUntil
+    val submit = {
+        val text = draft
+        if (text.isNotBlank()) {
+            val target = replyTo
+            if (target != null) onReply(text, target) else onSend(text)
+            draft = ""
+            replyTo = null
+        }
+    }
     val list = rememberLazyListState()
     val name = state.friend?.displayName ?: state.peer
     LaunchedEffect(state.messages.size) { if (state.messages.isNotEmpty()) list.animateScrollToItem(state.messages.lastIndex) }
@@ -126,8 +148,12 @@ fun ChatScreen(
                     else -> friendStatus(p)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (p?.online == true && p.playing) { EqualizerBars(playing = true, color = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(4.dp)) }
-                    Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (typingShown) {
+                        Text("typing…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        if (p?.online == true && p.playing) { EqualizerBars(playing = true, color = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(4.dp)) }
+                        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             }
@@ -187,8 +213,41 @@ fun ChatScreen(
                     onPlay = { track, queue -> actions.play(track, queue) },
                     onOpenCollection = { item -> item.endpoint?.let { actions.openBrowse(it, item.title) } },
                     onJoinRoom = onJoinRoom,
+                    onStartRoom = onListenTogether,
+                    onSwipeReply = { if (state.friend != null) replyTo = message },
                 )
                 }
+            }
+        }
+
+        // "Send what I'm playing", one tap, right above the keyboard; not once you've just sent it.
+        val lastSentSong = remember(state.messages) {
+            state.messages.lastOrNull { it.fromMe && it.kind == "track" }
+                ?.let { com.moodify.app.data.social.SharePayload.parse(it.body)?.track?.id }
+        }
+        if (state.friend != null && nowPlaying != null && nowPlaying.id != lastSentSong && draft.isEmpty() && replyTo == null) {
+            androidx.compose.material3.AssistChip(
+                onClick = { onShareTrack(nowPlaying) },
+                label = { Text("Send ${nowPlaying.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                modifier = Modifier.padding(horizontal = Spacing.gutter).widthIn(max = 320.dp),
+            )
+        }
+        replyTo?.let { target ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.gutter)
+                    .clip(RoundedCornerShape(Radii.md))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(start = Spacing.md, top = Spacing.xs, bottom = Spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (target.fromMe) "Replying to yourself" else "Replying to $name", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(com.moodify.app.data.social.ChatNotifier.quote(target), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = { replyTo = null }) { Icon(Icons.Rounded.Close, contentDescription = "Cancel reply") }
             }
         }
 
@@ -204,16 +263,19 @@ fun ChatScreen(
             }
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it.take(SharePayload.MAX_TEXT) },
+                onValueChange = {
+                    draft = it.take(SharePayload.MAX_TEXT)
+                    if (it.isNotBlank()) onTyping()
+                },
                 placeholder = { Text(if (state.friend != null) "Message" else "You can't message $name") },
                 enabled = state.friend != null,
                 maxLines = 5,
                 shape = RoundedCornerShape(Radii.xl),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (draft.isNotBlank()) { onSend(draft); draft = "" } }),
+                keyboardActions = KeyboardActions(onSend = { submit() }),
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = { onSend(draft); draft = "" }, enabled = draft.isNotBlank() && state.friend != null) {
+            IconButton(onClick = { submit() }, enabled = draft.isNotBlank() && state.friend != null) {
                 Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = if (draft.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -249,6 +311,11 @@ fun ChatScreen(
                         )
                     }
                 }
+                if (state.friend != null) {
+                    TextButton(onClick = { replyTo = message; menuFor = null }, modifier = Modifier.padding(horizontal = Spacing.md)) {
+                        Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null); Spacer(Modifier.width(Spacing.sm)); Text("Reply")
+                    }
+                }
                 if (message.kind == "text") {
                     TextButton(onClick = { clipboard.setText(AnnotatedString(message.body)); menuFor = null }, modifier = Modifier.padding(horizontal = Spacing.md)) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null); Spacer(Modifier.width(Spacing.sm)); Text("Copy text")
@@ -271,10 +338,54 @@ private fun Bubble(
     onPlay: (Track, List<Track>) -> Unit,
     onOpenCollection: (com.moodify.app.data.CatalogItem) -> Unit,
     onJoinRoom: (String) -> Unit,
+    onStartRoom: () -> Unit = {},
+    onSwipeReply: () -> Unit = {},
 ) {
     val mine = message.fromMe
+    // Swipe a message sideways to reply to it.
+    val swipe = remember { androidx.compose.animation.core.Animatable(0f) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val parsed = if (message.kind == "text") null else SharePayload.parse(message.body)
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .offset { androidx.compose.ui.unit.IntOffset(swipe.value.toInt(), 0) }
+            .pointerInput(message.mid) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        scope.launch {
+                            if (swipe.value > 120f) {
+                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                onSwipeReply()
+                            }
+                            swipe.animateTo(0f)
+                        }
+                    },
+                    onDragCancel = { scope.launch { swipe.animateTo(0f) } },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        scope.launch { swipe.snapTo((swipe.value + amount * 0.5f).coerceIn(0f, 180f)) }
+                    },
+                )
+            },
+        horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+    ) {
+        message.replyToText?.let { quote ->
+            Text(
+                "↩ " + quote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .widthIn(max = 280.dp)
+                    .padding(bottom = 2.dp)
+                    .clip(RoundedCornerShape(Radii.sm))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = Spacing.sm, vertical = 4.dp),
+            )
+        }
         Box(
             Modifier
                 .widthIn(max = 300.dp)
@@ -286,6 +397,11 @@ private fun Bubble(
             val onColor = if (mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
             when {
                 message.kind == "text" -> Text(message.body, style = MaterialTheme.typography.bodyLarge, color = onColor)
+                message.kind == "join" -> Card(
+                    art = "", key = message.mid, title = if (mine) "You asked to listen together" else "Wants to listen together",
+                    subtitle = if (mine) "They can start a room for you both" else "Start a room and they can join", color = onColor,
+                    action = if (mine) null else "Start a room", onAction = onStartRoom,
+                )
                 parsed?.roomId != null -> Card(
                     art = parsed.track?.albumArtUrl.orEmpty(), key = parsed.roomId, title = "Listen together",
                     subtitle = parsed.track?.let { "${it.title} · room ${parsed.roomId}" } ?: "Room ${parsed.roomId}", color = onColor,
@@ -322,10 +438,14 @@ private fun Bubble(
                     .padding(horizontal = Spacing.sm, vertical = 2.dp),
             )
         }
+        val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAtMs))
         val meta = when (message.status) {
             SocialRepository.STATUS_SENDING -> "Sending…"
             SocialRepository.STATUS_FAILED -> "Not sent · tap to retry"
-            else -> if (showTime) DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAtMs)) else null
+            // Ticks on your own messages: ✓ sent, ✓✓ read.
+            SocialRepository.STATUS_READ -> if (showTime) "$time · ✓✓ Read" else "✓✓"
+            SocialRepository.STATUS_SENT -> if (showTime) "$time · ✓" else null
+            else -> if (showTime) time else null
         }
         if (meta != null) Text(
             meta,

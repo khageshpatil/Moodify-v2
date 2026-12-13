@@ -23,6 +23,8 @@ data class BrowseRoute(
 @Serializable data object HistoryRoute
 @Serializable data object SettingsRoute
 @Serializable data object StatsRoute
+/** Podcasts: YouTube Music's shows and episodes (IMPROVEMENT_PLAN 3.5 R5). */
+@Serializable data object PodcastsRoute
 @Serializable data object AccountRoute
 
 /** A conversation with a friend (social M5), by their Moodify code. */

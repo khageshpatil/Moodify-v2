@@ -20,7 +20,9 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -35,6 +37,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
@@ -89,6 +94,7 @@ import com.moodify.app.data.MoodifyLink
 import com.moodify.app.data.MoodifyLinks
 import com.moodify.app.data.ThemeMode
 import com.moodify.app.data.Track
+import com.moodify.app.data.isSpokenWord
 import com.moodify.app.player.MoodifyPlaybackService
 import com.moodify.app.player.PlaybackManager
 import com.moodify.app.ui.MainViewModel
@@ -100,6 +106,7 @@ import com.moodify.app.ui.designsystem.LocalMoodifyIsDark
 import com.moodify.app.ui.designsystem.LocalNowPlaying
 import com.moodify.app.ui.designsystem.MoodifyActions
 import com.moodify.app.ui.designsystem.NowPlaying
+import com.moodify.app.ui.designsystem.musicOnly
 import com.moodify.app.ui.navigation.BrowseRoute
 import com.moodify.app.ui.navigation.DownloadsRoute
 import com.moodify.app.ui.navigation.HistoryRoute
@@ -241,7 +248,10 @@ class MainActivity : ComponentActivity() {
 
     private fun openMoodifyLink(link: MoodifyLink, viewModel: MainViewModel) {
         when (link) {
-            is MoodifyLink.AddFriend -> viewModel.openFriendInvite(link.code)
+            is MoodifyLink.AddFriend -> {
+                viewModel.openFriendInvite(link.code)
+                link.song?.let { song -> song.toTrack().let { viewModel.playTrack(it, listOf(it)) } }
+            }
             is MoodifyLink.Chat -> viewModel.openChat(link.code)
             is MoodifyLink.LinkDevice -> viewModel.openDeviceLink(link.linkId, link.key)
             is MoodifyLink.Room -> {
@@ -396,6 +406,22 @@ fun MoodifyApp(viewModel: MainViewModel) {
     }
     // Listen together (M4)
     val room by friendsViewModel.room.collectAsStateWithLifecycle()
+    val lastSession by friendsViewModel.lastSession.collectAsStateWithLifecycle()
+    // Reactions from friends you listen along with: shown over the cover for a few seconds.
+    val reactions = remember { androidx.compose.runtime.mutableStateListOf<com.moodify.app.data.social.AlongReaction>() }
+    LaunchedEffect(friendsViewModel) {
+        friendsViewModel.reactions.collect { reaction ->
+            reactions += reaction
+            launch { kotlinx.coroutines.delay(3_500); reactions.remove(reaction) }
+        }
+    }
+    // Taking over playback ends Listen along; offer to go back.
+    LaunchedEffect(friendsViewModel) {
+        friendsViewModel.stoppedAlong.collect { (code, name) ->
+            val result = snackbar.showSnackbar("Stopped listening along with $name", actionLabel = "Undo", duration = SnackbarDuration.Short)
+            if (result == SnackbarResult.ActionPerformed) friendsViewModel.listenAlongAgain(code, name)
+        }
+    }
     val showRoom by viewModel.roomSheetOpen.collectAsStateWithLifecycle()
     val pendingRoom by viewModel.pendingRoom.collectAsStateWithLifecycle()
     LaunchedEffect(pendingRoom) {
@@ -408,7 +434,48 @@ fun MoodifyApp(viewModel: MainViewModel) {
     var showQueue by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
-    var showRelated by remember { mutableStateOf(false) }
+    // "Similar music" for any song: the player row, the song menu or the queue.
+    var relatedTrack by remember { mutableStateOf<Track?>(null) }
+    fun showSimilar(track: Track) {
+        viewModel.loadRelated(track)
+        relatedTrack = track
+    }
+
+    // One-tap Send (IMPROVEMENT_PLAN 3.5): friends ordered by your most recent chat.
+    val recentPeers by friendsViewModel.recentPeers.collectAsStateWithLifecycle()
+    val sendTargets = remember(social.lists.friends, recentPeers) {
+        val byCode = social.lists.friends.associateBy { it.code }
+        (recentPeers.mapNotNull { byCode[it] } + social.lists.friends).distinctBy { it.code }
+    }
+    // The player's Send goes straight to someone only once you've chatted with a friend.
+    val hasRecentChat = recentPeers.any { code -> social.lists.friends.any { it.code == code } }
+
+    /** A web link that plays [track] and offers to add you: the invite for people with no friends here yet. */
+    fun inviteWithSong(code: String, track: Track) {
+        val link = com.moodify.app.data.MoodifyLinks.addFriendWithSong(code, com.moodify.app.data.SongRef(track.id, track.title, track.artist))
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "Listen to ${track.title} by ${track.artist} with me on Moodify: $link")
+        }
+        context.startActivity(Intent.createChooser(intent, "Invite a friend"))
+    }
+
+    /** Sends [track] to [friend] after a short Undo window; with nobody recent, opens the friend picker. */
+    fun quickSend(track: Track, friend: com.moodify.app.data.social.SocialUser?) {
+        when {
+            friend != null -> {
+                val pending = friendsViewModel.sendTrackWithUndo(friend, track)
+                scope.launch {
+                    val result = snackbar.showSnackbar("Sent to ${friend.displayName}", actionLabel = "Undo", duration = SnackbarDuration.Short)
+                    if (result == SnackbarResult.ActionPerformed) {
+                        pending.cancel()
+                        snackbar.showSnackbar("Not sent")
+                    }
+                }
+            }
+            else -> sendTrack = track
+        }
+    }
     var showLyrics by remember { mutableStateOf(false) }
     var searchFocusKey by rememberSaveable { mutableIntStateOf(0) }
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
@@ -562,21 +629,37 @@ fun MoodifyApp(viewModel: MainViewModel) {
 
     val hasTrack = playback.currentTrack != null
     val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val chromeHeight = NavBarHeight + Spacing.md + (if (hasTrack) MiniPlayerHeight + Spacing.sm else 0.dp)
+    // Tablets and unfolded foldables (IMPROVEMENT_PLAN 3.5 R5): a rail on the left instead of the bottom bar.
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    val chromeHeight = (if (wide) 0.dp else NavBarHeight + Spacing.md) + (if (hasTrack) MiniPlayerHeight + Spacing.sm else 0.dp)
     val bottomPadding = chromeHeight + navInset + Spacing.sm
 
-    val homeState = remember(homeCatalog, history, favorites, trending, forYou, playback.currentTrack, playlists, isLoadingCatalog, catalogStale, isOnline, catalogError, settings.favoriteMoods, personal, homeChips, selectedChip, isLoadingHomeMore, downloads, savedCollections, recentCollections) {
+    val weekRecap by viewModel.weeklyRecap.collectAsStateWithLifecycle()
+    val homeState = remember(weekRecap, homeCatalog, history, favorites, trending, forYou, playback.currentTrack, playlists, isLoadingCatalog, catalogStale, isOnline, catalogError, settings.favoriteMoods, personal, homeChips, selectedChip, isLoadingHomeMore, downloads, savedCollections, recentCollections, social.lists, social.presence, social.shared) {
         // The mini-player already shows (and resumes) the current song, so Home
         // has no "now playing" card; just don't deal that song into the picks.
         val playingId = playback.currentTrack?.id
+        // Podcasts have their own page; Home is music.
+        val musicHistory = history.filterNot { it.isSpokenWord }
         // Taste (from your plays) blended with YouTube's Quick picks for your region.
         val discover = com.moodify.app.data.DiscoverBlend
             .blend(forYou, com.moodify.app.data.DiscoverBlend.regionalPicks(homeCatalog))
             .filterNot { it.id == playingId }
+        val friendsByCode = social.lists.friends.associateBy { it.code }
+        val friendsNow = com.moodify.app.data.HomeFeed.friendsNow(
+            friends = social.lists.friends.map { it.code to it.displayName },
+            listeningNow = social.presence
+                .filterValues { it.online && it.playing && it.track != null }
+                .mapValues { it.value.track },
+            sentRecently = social.shared.map { Triple(it.fromCode, it.sentAtSeconds, it.track) },
+            nowSeconds = System.currentTimeMillis() / 1000,
+        ).mapNotNull { friend ->
+            friendsByCode[friend.code]?.let { user -> com.moodify.app.ui.screens.HomeFriend(user, friend.track, friend.listening) }
+        }
         HomeUiState(
             sections = homeCatalog?.sections.orEmpty().ifEmpty { exploreCatalog?.sections.orEmpty() },
             quickPicks = discover.ifEmpty {
-                (history + favorites + trending)
+                (musicHistory + favorites.filterNot { it.isSpokenWord } + trending)
                     .distinctBy { it.id }
                     .filterNot { it.id == playingId }
                     .take(16)
@@ -604,6 +687,11 @@ fun MoodifyApp(viewModel: MainViewModel) {
             recent = recentCollections,
             canLoadMore = !homeCatalog?.nextCursor.isNullOrBlank(),
             isLoadingMore = isLoadingHomeMore,
+            friendsNow = friendsNow,
+            // "Your week in music" sits on Home on Sundays and Mondays, when the week is done.
+            weekRecap = weekRecap?.takeIf {
+                it.isWorthShowing && java.time.LocalDate.now().dayOfWeek in setOf(java.time.DayOfWeek.SUNDAY, java.time.DayOfWeek.MONDAY)
+            },
         )
     }
 
@@ -630,7 +718,13 @@ fun MoodifyApp(viewModel: MainViewModel) {
             NavHost(
                 navController = navController,
                 startDestination = HomeRoute,
-                modifier = Modifier.fillMaxSize().then(hiddenBehindPlayer),
+                // On wide screens: beside the rail, and no wider than reads well.
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = if (wide) com.moodify.app.ui.player.NavRailWidth else 0.dp)
+                    .wrapContentWidth(Alignment.CenterHorizontally)
+                    .widthIn(max = 960.dp)
+                    .then(hiddenBehindPlayer),
                 enterTransition = { fadeIn(tween(Motion.MEDIUM)) + slideInHorizontally(tween(Motion.MEDIUM, easing = Motion.EmphasizedDecelerate)) { it / 10 } },
                 exitTransition = { fadeOut(tween(Motion.SHORT)) },
                 popEnterTransition = { fadeIn(tween(Motion.MEDIUM)) },
@@ -654,6 +748,8 @@ fun MoodifyApp(viewModel: MainViewModel) {
                         onPreview = { track -> if (track == null) manager.stopPreview() else manager.startPreview(track) },
                         onOpenMood = { navController.navigate(com.moodify.app.ui.navigation.MoodRoute(it.id)) },
                         previewingId = previewingId,
+                        onOpenFriend = { code -> navController.navigate(com.moodify.app.ui.navigation.ChatRoute(code)) { launchSingleTop = true } },
+                        onOpenRecap = { navController.navigate(com.moodify.app.ui.navigation.StatsRoute) },
                     )
                 }
                 screen<SearchRoute>(
@@ -686,6 +782,7 @@ fun MoodifyApp(viewModel: MainViewModel) {
                         onRetry = { viewModel.submitSearch(searchQuery) },
                         scrollToTopKey = tabReselects[MainTab.SEARCH] ?: 0,
                         onOpenMood = { navController.navigate(com.moodify.app.ui.navigation.MoodRoute(it.id)) },
+                        onOpenPodcasts = { navController.navigate(com.moodify.app.ui.navigation.PodcastsRoute) },
                     )
                 }
                 screen<com.moodify.app.ui.navigation.FriendsRoute>(
@@ -717,6 +814,9 @@ fun MoodifyApp(viewModel: MainViewModel) {
                         onOpenChat = { code -> navController.navigate(com.moodify.app.ui.navigation.ChatRoute(code)) },
                         prefillCode = prefill,
                         listState = friendsList,
+                        onStartRoom = { friendsViewModel.startRoom(); viewModel.setRoomSheetOpen(true) },
+                        hiddenFrom = settings.hiddenFrom,
+                        onSetHidden = { friend, hide -> viewModel.setHiddenFrom(friend.code, hide) },
                     )
                 }
                 screen<LibraryRoute>(
@@ -792,6 +892,8 @@ fun MoodifyApp(viewModel: MainViewModel) {
                         pickLiked = favorites,
                         pickRecent = history,
                         onSendPlaylist = chatViewModel::sendPlaylist,
+                        onReply = chatViewModel::reply,
+                        onTyping = chatViewModel::typing,
                     )
                     val friend = chat.friend
                     if (chatProfileOpen && friend != null) {
@@ -846,7 +948,18 @@ fun MoodifyApp(viewModel: MainViewModel) {
                 screen<com.moodify.app.ui.navigation.StatsRoute> {
                     val stats by viewModel.listeningStats.collectAsStateWithLifecycle()
                     LaunchedEffect(Unit) { viewModel.loadListeningStats() }
-                    com.moodify.app.ui.screens.StatsScreen(stats = stats, bottomPadding = bottomPadding, onBack = { navController.popBackStack() })
+                    val recap by viewModel.weeklyRecap.collectAsStateWithLifecycle()
+                    com.moodify.app.ui.screens.StatsScreen(stats = stats, bottomPadding = bottomPadding, onBack = { navController.popBackStack() }, recap = recap)
+                }
+                screen<com.moodify.app.ui.navigation.PodcastsRoute> {
+                    val podcastsViewModel: com.moodify.app.ui.screens.PodcastsViewModel = viewModel()
+                    val state by podcastsViewModel.state.collectAsStateWithLifecycle()
+                    com.moodify.app.ui.screens.PodcastsScreen(
+                        state = state,
+                        bottomPadding = bottomPadding,
+                        onBack = { navController.popBackStack() },
+                        onRetry = podcastsViewModel::load,
+                    )
                 }
                 screen<com.moodify.app.ui.navigation.MoodRoute> {
                     val moodViewModel: com.moodify.app.ui.screens.MoodViewModel = viewModel()
@@ -931,6 +1044,9 @@ fun MoodifyApp(viewModel: MainViewModel) {
                             onImportBackup = viewModel::importBackup,
                             onOpenAccount = { navController.navigate(com.moodify.app.ui.navigation.AccountRoute) },
                             onShareListening = viewModel::setShareListening,
+                            onAllowListenAlong = viewModel::setAllowListenAlong,
+                            onMusicLanguages = viewModel::setMusicLanguages,
+                            onListenPrivately = viewModel::listenPrivately,
                         ),
                         storage = storage,
                     )
@@ -956,9 +1072,20 @@ fun MoodifyApp(viewModel: MainViewModel) {
 
             // ── Bottom chrome: fade-out scrim, mini player, nav pill ──────
             // (Hidden in a conversation, where the composer sits at the bottom.)
+            if (wide) com.moodify.app.ui.player.MoodifyNavRail(
+                selected = selectedTab,
+                onSelect = ::selectTab,
+                badges = mapOf(MainTab.FRIENDS to unreadMessages),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .then(if (sheet.isExpanded) Modifier.clearAndSetSemantics { } else Modifier)
+                    .graphicsLayer { alpha = 1f - sheet.progress },
+            )
             if (!onChatRoute) Box(
                 Modifier
                     .align(Alignment.BottomCenter)
+                    .padding(start = if (wide) com.moodify.app.ui.player.NavRailWidth else 0.dp)
                     .fillMaxWidth()
                     .then(if (sheet.isExpanded) Modifier.clearAndSetSemantics { } else Modifier)
                     .graphicsLayer {
@@ -998,10 +1125,10 @@ fun MoodifyApp(viewModel: MainViewModel) {
                                 onNext = manager::playNext,
                                 onPrevious = manager::playPrevious,
                             )
-                            Spacer(Modifier.height(Spacing.sm))
+                            if (!wide) Spacer(Modifier.height(Spacing.sm))
                         }
                     }
-                    MoodifyNavBar(selected = selectedTab, onSelect = ::selectTab, badges = mapOf(MainTab.FRIENDS to unreadMessages))
+                    if (!wide) MoodifyNavBar(selected = selectedTab, onSelect = ::selectTab, badges = mapOf(MainTab.FRIENDS to unreadMessages))
                 }
             }
 
@@ -1039,6 +1166,9 @@ fun MoodifyApp(viewModel: MainViewModel) {
                             progress = manager.progress,
                             sheet = sheet,
                             isFavorite = playback.currentTrack?.id in favoriteIds,
+                            sharingWithFriends = settings.sharingAt(System.currentTimeMillis()) && social.myCode != null,
+                            onStopSharing = { viewModel.setShareListening(false) },
+                            onListenPrivately = { viewModel.listenPrivately(1) },
                             actions = FullPlayerActions(
                                 onCollapse = ::collapsePlayer,
                                 onTogglePlay = manager::togglePlayPause,
@@ -1062,7 +1192,26 @@ fun MoodifyApp(viewModel: MainViewModel) {
                                 onDownload = viewModel::downloadTrack,
                                 onOpenArtist = actions.openArtist,
                                 onSaveToPlaylist = { pickerTrack = playback.currentTrack },
+                                onOpenSimilar = { playback.currentTrack?.let(::showSimilar) },
+                                onSend = { playback.currentTrack?.let { track -> quickSend(track, sendTargets.firstOrNull().takeIf { hasRecentChat }) } },
+                                onSendMore = { sendTrack = playback.currentTrack },
                             ),
+                            sendTarget = sendTargets.firstOrNull().takeIf { hasRecentChat },
+                            along = room?.takeIf { it.isFollowing }?.let { r ->
+                                com.moodify.app.ui.player.AlongState(
+                                    name = r.followingName.orEmpty(),
+                                    onAskToJoin = { social.lists.friends.firstOrNull { it.code == r.followingCode }?.let(friendsViewModel::askToJoin) },
+                                    onStop = friendsViewModel::leaveRoom,
+                                )
+                            },
+                            listeningAlongToYou = social.lists.friends.filter { social.presence[it.code]?.listeningAlong == true },
+                            reactions = reactions,
+                            onReact = { emoji ->
+                                val targets = room?.takeIf { it.isFollowing }?.followingCode?.let(::listOf)
+                                    ?: social.lists.friends.filter { social.presence[it.code]?.listeningAlong == true }.map { it.code }
+                                targets.forEach { friendsViewModel.react(it, emoji) }
+                                social.myCode?.let { me -> reactions += com.moodify.app.data.social.AlongReaction(me, emoji) }
+                            },
                         )
                         if (showQueue) {
                             QueueSheet(
@@ -1073,7 +1222,15 @@ fun MoodifyApp(viewModel: MainViewModel) {
                                 onRemove = viewModel::removeFromQueue,
                                 onClear = manager::clearQueue,
                                 onSaveAsPlaylist = viewModel::saveQueueAsPlaylist,
+                                similar = related.page.takeIf { related.trackId == playback.currentTrack?.id }
+                                    ?.sections.orEmpty().flatMap { section -> section.items.mapNotNull { it.track } }
+                                    .distinctBy { it.id },
+                                onAddSimilar = { track ->
+                                    viewModel.addToQueue(track)
+                                    scope.launch { snackbar.showSnackbar("Added ${track.title} to the queue") }
+                                },
                             )
+                            LaunchedEffect(playback.currentTrack?.id) { playback.currentTrack?.let(viewModel::loadRelated) }
                         }
                         if (showMore) {
                             PlayerMoreSheet(
@@ -1084,12 +1241,9 @@ fun MoodifyApp(viewModel: MainViewModel) {
                                 onSaveToPlaylist = { showMore = false; pickerTrack = playback.currentTrack },
                                 onMoreByArtist = { playback.currentTrack?.let(actions.openArtist) },
                                 onStartRadio = { playback.currentTrack?.let(viewModel::startRadio) },
-                                onShowRelated = {
-                                    playback.currentTrack?.let(viewModel::loadRelated)
-                                    showRelated = true
-                                },
+                                onDownload = { playback.currentTrack?.let(viewModel::downloadTrack) },
                                 onOpenSleepTimer = { showSleep = true },
-                                roomLabel = room?.let { r -> if (r.isFollowing) "Following ${r.followingName}" else "Listening room · ${r.roomId}" },
+                                roomLabel = room?.let { r -> if (r.isFollowing) "Listening along with ${r.followingName}" else "Listening room · ${r.roomId}" },
                                 onListenTogether = { viewModel.setRoomSheetOpen(true) },
                                 onOpenEqualizer = {
                                     val eq = Intent(android.media.audiofx.AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
@@ -1101,16 +1255,6 @@ fun MoodifyApp(viewModel: MainViewModel) {
                                 },
                             )
                         }
-                        if (showRelated) {
-                            playback.currentTrack?.let { current ->
-                                com.moodify.app.ui.player.RelatedSheet(
-                                    track = current,
-                                    page = related.page.takeIf { related.trackId == current.id },
-                                    isLoading = related.isLoading,
-                                    onDismiss = { showRelated = false },
-                                )
-                            }
-                        }
                         if (showSleep) {
                             SleepTimerSheet(state = playback, onDismiss = { showSleep = false }, onSet = viewModel::setSleepTimer)
                         }
@@ -1120,6 +1264,26 @@ fun MoodifyApp(viewModel: MainViewModel) {
         }
 
         // ── Global sheets ─────────────────────────────────────────────────
+        lastSession?.let { session ->
+            com.moodify.app.ui.social.SessionCard(
+                session = session,
+                onSave = { name -> viewModel.savePlaylistOf(name, session.songs); friendsViewModel.dismissSession() },
+                onShare = {
+                    val songs = session.songs.take(20).joinToString(separator = "\n") { "${it.title} · ${it.artist}" }
+                    val text = com.moodify.app.ui.social.sessionSummary(session) + "\n" + songs
+                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share"))
+                },
+                onDismiss = friendsViewModel::dismissSession,
+            )
+        }
+        relatedTrack?.let { track ->
+            com.moodify.app.ui.player.RelatedSheet(
+                track = track,
+                page = related.page.takeIf { related.trackId == track.id },
+                isLoading = related.isLoading && related.trackId == track.id,
+                onDismiss = { relatedTrack = null },
+            )
+        }
         if (showRoom) {
             com.moodify.app.ui.social.ListeningRoomSheet(
                 room = room,
@@ -1135,6 +1299,8 @@ fun MoodifyApp(viewModel: MainViewModel) {
                     onMakeHost = friendsViewModel::makeHost,
                     onNext = friendsViewModel::roomNext,
                     onQueue = friendsViewModel::queueInRoom,
+                    onPassAux = friendsViewModel::setPassAux,
+                    onVote = { track -> friendsViewModel.voteSuggestion(track.id) },
                     onGetCode = { viewModel.setRoomSheetOpen(false); navController.navigate(com.moodify.app.ui.navigation.AccountRoute) { launchSingleTop = true } },
                 ),
                 onDismiss = { viewModel.setRoomSheetOpen(false) },
@@ -1156,6 +1322,10 @@ fun MoodifyApp(viewModel: MainViewModel) {
                 onMoreByArtist = { actions.openArtist(track) },
                 onStartRadio = { viewModel.startRadio(track) },
                 onSendToFriend = { sendTrack = track },
+                sendTargets = sendTargets,
+                onSendTo = { friend -> quickSend(track, friend) },
+                onInviteWithSong = social.myCode?.takeIf { social.lists.friends.isEmpty() }?.let { code -> { inviteWithSong(code, track) } },
+                onShowSimilar = { showSimilar(track) },
                 onOpenAlbum = track.albumId?.takeIf(String::isNotBlank)?.let { albumId ->
                     {
                         collapsePlayer()
@@ -1163,6 +1333,19 @@ fun MoodifyApp(viewModel: MainViewModel) {
                     }
                 },
                 extraActions = { dismiss ->
+                    val inRoom = room?.takeIf { !it.isFollowing && it.roomId.isNotBlank() }
+                    if (inRoom != null) {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                friendsViewModel.queueInRoom(track)
+                                scope.launch { snackbar.showSnackbar(if (inRoom.canAdd) "Added to the room" else "Suggested to the room") }
+                                dismiss()
+                            },
+                            modifier = Modifier.padding(horizontal = Spacing.md),
+                        ) {
+                            androidx.compose.material3.Text(if (inRoom.canAdd) "Add to the room" else "Suggest to the room")
+                        }
+                    }
                     if (playlistId != null) {
                         androidx.compose.material3.TextButton(
                             onClick = { viewModel.removeFromPlaylist(playlistId, track); dismiss() },
@@ -1175,17 +1358,43 @@ fun MoodifyApp(viewModel: MainViewModel) {
             )
         }
         if (sendTrack != null || sendCollection != null || sendPlaylist != null) {
+            fun sendPicked(friend: com.moodify.app.data.social.SocialUser) {
+                sendTrack?.let { friendsViewModel.sendTrack(friend, it) }
+                sendCollection?.let { friendsViewModel.sendCollection(friend, it) }
+                sendPlaylist?.let { friendsViewModel.sendPlaylist(friend, it.name, it.tracks) }
+                sendTrack = null
+                sendCollection = null
+                sendPlaylist = null
+            }
+            val songToInvite = sendTrack
+            val myCode = social.myCode
+            // Opening the picker is a good moment to make sure the friends list is real.
+            LaunchedEffect(Unit) { if (!social.friendsLoaded) friendsViewModel.refresh() }
             com.moodify.app.ui.social.SendToFriendSheet(
                 title = sendTrack?.title ?: sendCollection?.title ?: sendPlaylist?.name.orEmpty(),
-                friends = social.lists.friends,
-                hasIdentity = social.myCode != null,
-                onPick = { friend ->
-                    sendTrack?.let { friendsViewModel.sendTrack(friend, it) }
-                    sendCollection?.let { friendsViewModel.sendCollection(friend, it) }
-                    sendPlaylist?.let { friendsViewModel.sendPlaylist(friend, it.name, it.tracks) }
+                // Most recent chats first.
+                friends = sendTargets,
+                hasIdentity = myCode != null,
+                loading = social.loading,
+                unreachable = social.error != null || !social.friendsLoaded,
+                onRetry = friendsViewModel::refresh,
+                onPick = ::sendPicked,
+                onPickAndChat = { friend ->
+                    sendPicked(friend)
+                    collapsePlayer()
+                    navController.navigate(com.moodify.app.ui.navigation.ChatRoute(friend.code)) { launchSingleTop = true }
+                },
+                onAddFriend = {
                     sendTrack = null
                     sendCollection = null
                     sendPlaylist = null
+                    collapsePlayer()
+                    selectTab(MainTab.FRIENDS)
+                },
+                onInviteWithLink = if (songToInvite != null && myCode != null && social.friendsLoaded && social.error == null) {
+                    { sendTrack = null; inviteWithSong(myCode, songToInvite) }
+                } else {
+                    null
                 },
                 onGetCode = {
                     sendTrack = null

@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -47,8 +49,15 @@ import com.moodify.app.ui.theme.Spacing
 
 /** "Your listening": top songs and artists from your play counts, shareable as text. */
 @Composable
-fun StatsScreen(stats: ListeningStats, bottomPadding: Dp, onBack: () -> Unit) {
+fun StatsScreen(
+    stats: ListeningStats,
+    bottomPadding: Dp,
+    onBack: () -> Unit,
+    /** The last 7 days, shown first with a card to share. */
+    recap: com.moodify.app.data.WeeklyRecap? = null,
+) {
     val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val songs = stats.topSongs.map { it.first }
     Box(Modifier.fillMaxSize()) {
         AuraGlow(intensity = 0.9f, height = 360.dp)
@@ -86,6 +95,37 @@ fun StatsScreen(stats: ListeningStats, bottomPadding: Dp, onBack: () -> Unit) {
                     )
                 }
                 return@LazyColumn
+            }
+            if (recap != null && recap.isWorthShowing) {
+                item(key = "weekHeader") { SectionHeader(title = "This week", eyebrow = "Your week in music") }
+                item(key = "week") {
+                    Column(Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                            StatTile(
+                                value = if (recap.minutes >= 120) "${recap.minutes / 60} h" else "${recap.minutes} min",
+                                label = recap.changePercent?.let { if (it >= 0) "listened · up $it%" else "listened · down ${-it}%" } ?: "listened",
+                                modifier = Modifier.weight(1f),
+                            )
+                            StatTile(value = "${recap.activeDays} of 7", label = "days", modifier = Modifier.weight(1f))
+                        }
+                        recap.topArtists.firstOrNull()?.let { (artist, plays) ->
+                            Text(
+                                "Most played: $artist · $plays plays" + (recap.topSongs.firstOrNull()?.let { " · top song ${it.first.title}" } ?: ""),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        androidx.compose.material3.Button(
+                            onClick = { scope.launch { RecapCard.share(context, recap) } },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(Spacing.sm))
+                            Text("Share my week")
+                        }
+                    }
+                }
+                item(key = "allTimeHeader") { SectionHeader(title = "All time", modifier = Modifier.padding(top = Spacing.lg)) }
             }
             item(key = "totals") {
                 Row(

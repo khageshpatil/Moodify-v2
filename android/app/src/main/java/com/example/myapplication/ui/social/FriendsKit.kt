@@ -227,13 +227,13 @@ fun FriendProfileSheet(
                 Spacer(Modifier.height(Spacing.lg))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     ProfileAction(Icons.AutoMirrored.Rounded.Chat, "Message", enabled = true, onMessage)
-                    ProfileAction(Icons.Rounded.Sensors, "Follow", enabled = live != null, onFollow)
+                    ProfileAction(Icons.Rounded.Sensors, "Listen along", enabled = live != null && presence?.allowAlong != false, onFollow)
                     ProfileAction(Icons.Rounded.Headphones, "Listen", enabled = true, onListenTogether)
                     ProfileAction(Icons.Rounded.MusicNote, "Send song", enabled = nowPlayingTitle != null, onSendNowPlaying)
                 }
                 if (live == null) {
                     Text(
-                        "Follow works while ${user.displayName} is listening.",
+                        "Listen along works while ${user.displayName} is listening.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = Spacing.sm),
@@ -292,7 +292,7 @@ fun FriendsIntro(onGetCode: () -> Unit) {
         Text("Music is better with friends", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Spacer(Modifier.height(Spacing.lg))
         IntroLine(Icons.AutoMirrored.Rounded.Chat, "Chat and send songs", "Private: only you and your friend can read it.")
-        IntroLine(Icons.Rounded.Sensors, "Follow a friend", "Hear what they're playing, as they play it.")
+        IntroLine(Icons.Rounded.Sensors, "Listen along", "Hear what a friend is playing, as they play it.")
         IntroLine(Icons.Rounded.Headphones, "Listen together", "Same song, same moment, on every phone.")
         Spacer(Modifier.height(Spacing.lg))
         androidx.compose.material3.Button(onClick = onGetCode, modifier = Modifier.fillMaxWidth()) { Text("Get your Moodify code") }

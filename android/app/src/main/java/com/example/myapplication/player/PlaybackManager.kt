@@ -66,9 +66,16 @@ class PlaybackManager private constructor(private val context: Context) {
 
         fun getInstance(context: Context): PlaybackManager {
             return _instance ?: synchronized(this) {
-                _instance ?: PlaybackManager(context.applicationContext).also { _instance = it }
+                _instance ?: PlaybackManager(context.applicationContext).also {
+                    _instance = it
+                    // Home-screen widgets follow the player from the moment it exists.
+                    MoodifyWidget.follow(context.applicationContext, it.state)
+                }
             }
         }
+
+        /** The player if it already exists; null without creating it (the widget uses this). */
+        fun peek(): PlaybackManager? = _instance
 
         // Kept for access from ViewModel/Service that already have the instance
         val instance: PlaybackManager
@@ -97,6 +104,13 @@ class PlaybackManager private constructor(private val context: Context) {
     }
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
+    /** Where long episodes were left (podcasts, IMPROVEMENT_PLAN 3.5 R5); loaded off the main thread. */
+    private val episodeProgress = EpisodeProgress(context)
+    private var lastEpisodeSaveAt = 0L
+
+    /** Where [track] would resume (0: from the start); for "Continue listening" on Podcasts. */
+    fun episodeResumeMs(track: Track): Long = episodeProgress.startPosition(track)
     @Volatile
     private var playbackLocale = CatalogLocale.fromDefault()
     private val persistence = PlaybackPersistence(context)
@@ -501,6 +515,7 @@ class PlaybackManager private constructor(private val context: Context) {
     // ── Progress timer ───────────────────────────────────────────────────────
 
     init {
+        scope.launch(Dispatchers.IO) { runCatching { episodeProgress.load() } }
         // Restore the last queue and download records off the main thread so
         // constructing the player never waits on SQLite. If the user starts
         // something before the restore lands, their choice wins.
@@ -593,7 +608,8 @@ class PlaybackManager private constructor(private val context: Context) {
         listenedMs = 0L
         activePlaybackRoute = PlaybackRoute.NONE
         persistState()
-        loadAndPlay(track, ++loadGeneration)
+        // A long episode picks up where you stopped.
+        loadAndPlay(track, ++loadGeneration, episodeProgress.startPosition(track))
         maybeExtendWithRadio()
     }
 
@@ -1495,6 +1511,14 @@ class PlaybackManager private constructor(private val context: Context) {
             durationMs = durationMs,
             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
         )
+        // Long episodes remember their place every 10 s or so.
+        val now = System.currentTimeMillis()
+        if (now - lastEpisodeSaveAt >= 10_000 && exoPlayer.isPlaying) {
+            lastEpisodeSaveAt = now
+            _state.value.currentTrack
+                ?.takeIf { it.id == exoPlayer.currentMediaItem?.mediaId }
+                ?.let { episodeProgress.save(it, positionMs, durationMs) }
+        }
     }
 
     /**
@@ -1753,6 +1777,11 @@ class PlaybackManager private constructor(private val context: Context) {
     private fun persistState() {
         lastPersistAtMs = System.currentTimeMillis()
         val current = _state.value
+        // Only while the player still holds this track: right after a switch it reports the
+        // previous episode's position, which would be saved under the new one.
+        current.currentTrack?.takeIf { it.id == exoPlayer.currentMediaItem?.mediaId }?.let {
+            episodeProgress.save(it, exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.takeIf { d -> d > 0 } ?: current.durationMs)
+        }
         persistence.savePlaybackState(
             current.copy(
                 positionMs = if (exoPlayer.currentMediaItem != null) {

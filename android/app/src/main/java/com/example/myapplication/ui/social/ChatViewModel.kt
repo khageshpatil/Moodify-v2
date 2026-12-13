@@ -26,6 +26,8 @@ data class ChatUiState(
     val presence: FriendPresence? = null,
     val messages: List<ChatMessageEntity> = emptyList(),
     val myCode: String? = null,
+    /** Until when to show "typing…" (ms); 0 when they are not typing. */
+    val typingUntil: Long = 0,
 )
 
 /** One conversation (social M5): messages, sending, retries and reactions. */
@@ -40,6 +42,7 @@ class ChatViewModel(savedStateHandle: SavedStateHandle) : ViewModel() {
             presence = s.presence[peer],
             messages = messages,
             myCode = s.myCode,
+            typingUntil = s.typing[peer] ?: 0,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState(peer))
 
@@ -50,6 +53,10 @@ class ChatViewModel(savedStateHandle: SavedStateHandle) : ViewModel() {
     fun setVisible(visible: Boolean) = social.setActiveThread(if (visible) peer else null)
 
     fun send(text: String) = withFriend { social.sendText(it, text) }
+    /** A reply quoting [replyTo]. */
+    fun reply(text: String, replyTo: ChatMessageEntity) = withFriend { social.sendText(it, text, replyTo) }
+    /** Tells them you're typing (throttled; a live hint, never stored). */
+    fun typing() { social.sendTyping(peer) }
     fun shareTrack(track: Track) = withFriend { social.sendTrack(it, track) }
     fun sendPlaylist(name: String, tracks: List<Track>) = withFriend { social.sendPlaylist(it, name, tracks) }
     fun retry(mid: String) = run { social.retry(mid) }

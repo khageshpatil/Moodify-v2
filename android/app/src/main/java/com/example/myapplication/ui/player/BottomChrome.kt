@@ -363,3 +363,43 @@ fun MoodifyNavBar(
         }
     }
 }
+
+/** Width of the navigation rail used on tablets and unfolded foldables. */
+val NavRailWidth = 80.dp
+
+/**
+ * Tablets and foldables (IMPROVEMENT_PLAN 3.5 R5): the same four tabs as a rail on the left,
+ * so wide screens give their height to music instead of a bottom bar.
+ */
+@Composable
+fun MoodifyNavRail(
+    selected: MainTab,
+    onSelect: (MainTab) -> Unit,
+    modifier: Modifier = Modifier,
+    badges: Map<MainTab, Int> = emptyMap(),
+) {
+    androidx.compose.material3.NavigationRail(
+        modifier = modifier.width(NavRailWidth),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Spacer(Modifier.weight(1f))
+        MainTab.entries.forEach { tab ->
+            val isSelected = tab == selected
+            val count = badges[tab] ?: 0
+            androidx.compose.material3.NavigationRailItem(
+                selected = isSelected,
+                onClick = { onSelect(tab) },
+                icon = {
+                    androidx.compose.material3.BadgedBox(badge = {
+                        if (count > 0) androidx.compose.material3.Badge { Text(if (count > 99) "99+" else count.toString()) }
+                    }) {
+                        Icon(if (isSelected) tab.selectedIcon else tab.icon, contentDescription = null)
+                    }
+                },
+                label = { Text(tab.label, maxLines = 1) },
+                modifier = Modifier.semantics { contentDescription = if (count > 0) "${tab.label}, $count unread" else tab.label },
+            )
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}

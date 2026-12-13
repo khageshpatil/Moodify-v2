@@ -11,6 +11,7 @@ import com.moodify.app.data.PlaylistStore
 import com.moodify.app.data.SettingsStore
 import com.moodify.app.player.PlaybackManager
 import com.moodify.app.player.PlaybackPersistence
+import kotlinx.coroutines.flow.first
 
 /**
  * Process-wide dependencies shared by every ViewModel. Kept deliberately
@@ -45,6 +46,22 @@ object AppGraph {
     val playbackManager: PlaybackManager
         get() = PlaybackManager.getInstance(app)
 
+    /** Mood mixes from your top artists and languages (IMPROVEMENT_PLAN 3.5 R4). */
+    val moodMixer by lazy {
+        com.moodify.app.data.MoodMixer(
+            search = { query ->
+                repository.searchCatalog(query, "song").sections
+                    .flatMap { section -> section.items.mapNotNull { it.track } }
+                    .filterNot { it.album.trim().lowercase() in setOf("podcast", "episode") }
+            },
+            mostPlayed = { playbackManager.mostPlayedTracks(40) },
+            languages = {
+                val settings = settingsStore.settings.first()
+                settings.musicLanguages.ifEmpty { com.moodify.app.data.MoodMix.defaultLanguages(settings.region) }
+            },
+        )
+    }
+
     /** Friends, presence and shares (social M2). Created on first use. */
     val social by lazy { com.moodify.app.data.social.SocialRepository(app, playbackManager.state, playbackManager::currentPositionMs) }
 
@@ -61,6 +78,10 @@ object AppGraph {
             presenceOf = { code -> social.presenceOf(code) },
             serverClock = { social.serverClockOffsetMs() },
             syncClock = { social.syncClock() },
+            onAlongChanged = { code -> social.setListenAlongWith(code) },
+            radioAfter = { track ->
+                repository.upNext(track.id, "RDAMVM" + track.id).tracks.firstOrNull { it.id != track.id }
+            },
         )
     }
 }

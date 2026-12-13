@@ -118,3 +118,24 @@ Clients drop types or versions they don't know. Artwork must use `https://`. Cha
 **Who sees what:** a hub answers presence requests only from accepted friends.
 
 **Android:** the app stays connected only while it's on screen. It disconnects 30 seconds after going to the background, and reconnects with backoff from 2 to 60 seconds.
+
+### 4.3 Listening along (IMPROVEMENT_PLAN 3.5 R3)
+
+`presence.update` may carry two more fields:
+
+| field | meaning |
+|---|---|
+| `allowAlong` | `false` when you turned off "Let friends listen along". Friends still see the song and can play it; their apps don't offer Listen along. Defaults to `true`. |
+| `alongWith` | The code of the friend you are listening along to, or absent. Private: the hub never shows it to other friends. That one friend's `presence.friend` event about you carries `listeningAlong: true`. |
+
+`along.react {to, emoji}` sends a quick reaction to a friend (one emoji, no ASCII letters or digits, at most one a second). It arrives as `along.react {from, emoji}` and is never stored. Clients send it only while one of you listens along to the other.
+
+### 4.4 Hiding and typing
+
+`settings.update {hiddenFrom: [codes]}` lists friends who should see you as offline (at most 200). The hub applies it to live events, to `hello`, and to "last played". `settings.update` changes `sharing` only when the field is present.
+
+`chat.typing {to}` tells one friend you are typing to them. The hub relays it as `chat.typing {from}`, at most every 2 seconds per device, and never to someone you hide from. It is never stored.
+
+### 4.5 Friend request pings
+
+A friend request wakes the other person's devices that aren't connected with a content-free push, `{kind: "request"}` (same channel as `{kind: "message"}`, chat.md §3). The app then reads its friend lists and shows "Ravi wants to be friends".

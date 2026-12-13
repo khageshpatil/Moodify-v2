@@ -27,11 +27,14 @@ data class ChatMessageEntity(
     /** The text, or the share payload's JSON for cards. */
     val body: String,
     val sentAtMs: Long,
-    /** sending, sent, failed (mine) or received (theirs). */
+    /** sending, sent, read (theirs read it), failed (mine) or received (theirs). */
     val status: String,
     /** JSON object: Moodify code → emoji. */
     val reactions: String = "",
     val read: Boolean = false,
+    /** A reply: the message it answers, and a short quote of it (chat.md §1). */
+    val replyToMid: String? = null,
+    val replyToText: String? = null,
 )
 
 data class ConversationRow(
@@ -69,6 +72,14 @@ interface ChatDao {
 
     @Query("UPDATE chat_messages SET read = 1 WHERE peer = :peer AND fromMe = 0 AND read = 0")
     suspend fun markRead(peer: String)
+
+    /** Their read receipt: your messages up to [upTo] show as read. */
+    @Query("UPDATE chat_messages SET status = 'read' WHERE peer = :peer AND fromMe = 1 AND status = 'sent' AND sentAtMs <= :upTo")
+    suspend fun markReadByThem(peer: String, upTo: Long)
+
+    /** When their newest message to you was sent, for your read receipt. */
+    @Query("SELECT MAX(sentAtMs) FROM chat_messages WHERE peer = :peer AND fromMe = 0")
+    suspend fun lastIncomingAt(peer: String): Long?
 
     @Query("DELETE FROM chat_messages WHERE peer = :peer")
     suspend fun deleteThread(peer: String)

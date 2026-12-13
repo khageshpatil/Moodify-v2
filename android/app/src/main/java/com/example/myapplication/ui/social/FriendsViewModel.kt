@@ -14,6 +14,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 
 /** Friends tab + "Send to a friend": thin layer over the process-wide SocialRepository. */
 class FriendsViewModel : ViewModel() {
@@ -40,6 +45,28 @@ class FriendsViewModel : ViewModel() {
 
     fun sendTrack(to: SocialUser, track: Track) = run { social.sendTrack(to, track); say("Sent to ${to.displayName}") }
 
+    /** Codes of people you've chatted with, most recent first (for one-tap Send). */
+    val recentPeers: StateFlow<List<String>> = social.conversations()
+        .map { rows -> rows.map { it.last.peer } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * One-tap send: waits [UNDO_WINDOW_MS] so Undo in the snackbar can cancel it, then sends.
+     * Lives in the view model so turning the phone or leaving the screen doesn't lose it.
+     */
+    fun sendTrackWithUndo(to: SocialUser, track: Track): Job = viewModelScope.launch {
+        delay(UNDO_WINDOW_MS)
+        try {
+            social.sendTrack(to, track)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SocialException) {
+            say(e.message ?: "Couldn't send to ${to.displayName}.")
+        } catch (e: Exception) {
+            say("Couldn't send to ${to.displayName}. Try again.")
+        }
+    }
+
     fun sendCollection(to: SocialUser, item: CatalogItem) = run { social.sendCollection(to, item); say("Sent to ${to.displayName}") }
 
     fun dismissShared(id: Long) = social.dismissShared(id)
@@ -63,6 +90,17 @@ class FriendsViewModel : ViewModel() {
     fun joinRoom(roomId: String) = rooms.join(roomId)
     fun leaveRoom() = rooms.leave()
     fun followFriend(friend: SocialUser) = rooms.followFriend(friend.code, friend.displayName)
+    fun listenAlongAgain(code: String, name: String) = rooms.followFriend(code, name)
+    val lastSession = rooms.lastSession
+    val stoppedAlong = rooms.stoppedAlong
+    fun dismissSession() = rooms.dismissSession()
+    fun setPassAux(on: Boolean) = rooms.setPassAux(on)
+    fun voteSuggestion(trackId: String) = rooms.vote(trackId)
+    val reactions = social.reactions
+    fun react(code: String, emoji: String) = social.react(code, emoji)
+
+    /** "Ask to join": tells [friend] you'd like to listen together (they can start a room). */
+    fun askToJoin(friend: SocialUser) = run { social.askToJoin(friend); say("Asked ${friend.displayName} to listen together") }
     fun roomChat(text: String) = rooms.chat(text)
     fun makeDj(code: String) = rooms.makeDj(code)
     fun makeHost(code: String) = rooms.makeHost(code)
@@ -86,3 +124,6 @@ class FriendsViewModel : ViewModel() {
         }
     }
 }
+
+/** How long a one-tap send waits for Undo (a short snackbar shows for about 4 s). */
+const val UNDO_WINDOW_MS = 4_000L

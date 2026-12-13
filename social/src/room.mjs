@@ -7,7 +7,7 @@
 import { cleanPresence, envelope } from './hub.mjs';
 import { createMessageGate } from './limits.mjs';
 
-export const ROOM_LIMITS = { members: 20, queue: 200, chatLength: 300, startDelayMs: 1500, emptyTtlMs: 2 * 60_000 };
+export const ROOM_LIMITS = { members: 20, queue: 200, chatLength: 300, startDelayMs: 1500, emptyTtlMs: 2 * 60_000, history: 3 };
 const ROLES = ['host', 'dj', 'listener'];
 const can = {
   playback: (role) => role === 'host' || role === 'dj',
@@ -19,8 +19,30 @@ const can = {
 export function cleanTrack(input) {
   const p = cleanPresence({ ...input, positionMs: 0, playing: false });
   if (!p) return null;
-  const { positionMs, playing, ...track } = p;
+  const { positionMs, playing, allowAlong, ...track } = p;
   return track;
+}
+
+/**
+ * Pass the aux (rooms.md §6): the queue takes one pick per person in turn, so nobody's ten songs
+ * crowd out everyone else. Keeps each person's own order; people take turns by first pick.
+ */
+export function interleaveByPicker(queue) {
+  const order = [];
+  const byPicker = new Map();
+  for (const item of queue) {
+    const key = item.by ?? '';
+    if (!byPicker.has(key)) { byPicker.set(key, []); order.push(key); }
+    byPicker.get(key).push(item);
+  }
+  const out = [];
+  for (let round = 0; out.length < queue.length; round++) {
+    for (const key of order) {
+      const item = byPicker.get(key)[round];
+      if (item) out.push(item);
+    }
+  }
+  return out;
 }
 
 /**
@@ -44,6 +66,8 @@ export function createRoom({ roomId, sockets, now = () => Date.now(), initial = 
     queue: [],
     version: 0,
   };
+  // Rooms saved before these existed get them on load.
+  state = { passAux: false, history: [], ...state };
   // Names and join times live on the sockets, so they survive the room being evicted.
   const nameOf = (code) => sockets().find((s) => s.state.code === code)?.state.displayName ?? '';
 
@@ -93,7 +117,14 @@ export function createRoom({ roomId, sockets, now = () => Date.now(), initial = 
     publish();
   }
 
+  /** Who picked a song: a member's code and name, or "autoplay" when the host's player chose it. */
+  const pickedBy = (socket, autoplay = false) => (autoplay
+    ? { by: 'autoplay', byName: '' }
+    : { by: socket.state.code ?? null, byName: nameOf(socket.state.code) });
+
   function advance() {
+    // Joiners see the last few songs (rooms.md §6).
+    if (state.track) state = { ...state, history: [...state.history, state.track].slice(-ROOM_LIMITS.history) };
     const [next, ...rest] = state.queue;
     if (!next) {
       state = { ...state, playing: false, anchorPositionMs: state.track?.durationMs ?? 0, anchorServerTime: now() };
@@ -171,6 +202,17 @@ export function createRoom({ roomId, sockets, now = () => Date.now(), initial = 
         }
         case 'room.control':
           return this.control(socket, body);
+        case 'room.settings': {
+          if (!can.roles(role)) return reply(socket, 'error', { code: 'not_allowed' });
+          if (typeof body.passAux !== 'boolean') return reply(socket, 'error', { code: 'bad_settings' });
+          state = { ...state, passAux: body.passAux, queue: body.passAux ? interleaveByPicker(state.queue) : state.queue };
+          return publish();
+        }
+        case 'suggestion.vote': {
+          // A thumbs-up on a listener's suggestion, so the host sees what the room wants.
+          if (typeof body.trackId !== 'string' || !/^[A-Za-z0-9_-]{6,20}$/.test(body.trackId)) return;
+          return broadcast('room.suggestion.vote', { trackId: body.trackId, from: socket.state.code });
+        }
         default:
           return reply(socket, 'error', { code: 'unknown_type', type: String(message?.type ?? '') });
       }
@@ -182,7 +224,9 @@ export function createRoom({ roomId, sockets, now = () => Date.now(), initial = 
       if (['play', 'pause', 'seek', 'next', 'setTrack'].includes(action) && !can.playback(role)) {
         return reply(socket, 'error', { code: 'not_allowed', action });
       }
-      if (['queueAdd', 'queueRemove'].includes(action) && !can.queue(role)) {
+      // With Pass the aux on, everyone adds songs; only a host or DJ removes them.
+      const mayAdd = can.queue(role) || (action === 'queueAdd' && state.passAux);
+      if (['queueAdd', 'queueRemove'].includes(action) && !mayAdd) {
         // Listeners can suggest: everyone sees it, a host or DJ decides.
         if (action === 'queueAdd') {
           const track = cleanTrack(body.track);
@@ -194,7 +238,8 @@ export function createRoom({ roomId, sockets, now = () => Date.now(), initial = 
         case 'setTrack': {
           const track = cleanTrack(body.track);
           if (!track) return reply(socket, 'error', { code: 'bad_track' });
-          return schedule(track, Number.isFinite(body.positionMs) ? Number(body.positionMs) : null);
+          if (state.track) state = { ...state, history: [...state.history, state.track].slice(-ROOM_LIMITS.history) };
+          return schedule({ ...track, ...pickedBy(socket, body.autoplay === true) }, Number.isFinite(body.positionMs) ? Number(body.positionMs) : null);
         }
         case 'play': {
           if (!state.track) return;
@@ -218,7 +263,8 @@ export function createRoom({ roomId, sockets, now = () => Date.now(), initial = 
         case 'queueAdd': {
           const track = cleanTrack(body.track);
           if (!track || state.queue.length >= ROOM_LIMITS.queue) return reply(socket, 'error', { code: 'bad_track' });
-          state = { ...state, queue: [...state.queue, track] };
+          const queue = [...state.queue, { ...track, ...pickedBy(socket) }];
+          state = { ...state, queue: state.passAux ? interleaveByPicker(queue) : queue };
           return publish();
         }
         case 'queueRemove': {

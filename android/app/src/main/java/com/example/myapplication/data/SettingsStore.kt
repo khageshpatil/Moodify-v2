@@ -55,9 +55,23 @@ data class AppSettings(
     val skipSilence: Boolean = false,
     /** Liked songs download automatically on Wi-Fi. */
     val autoDownloadLiked: Boolean = false,
-    /** Friends can see what you're playing (off = you look offline to them). */
-    val shareListening: Boolean = true,
-)
+    /**
+     * Friends can see what you're playing (off = you look offline to them). Off until the
+     * person chooses, when they create or restore their code (see [SettingsStore.migrateShareListeningDefault]).
+     */
+    val shareListening: Boolean = false,
+    /** Friends may listen along (their player follows yours). Off: they can still play your song. */
+    val allowListenAlong: Boolean = true,
+    /** "Listen privately for 1 hour": sharing is paused until this time (ms), 0 when not paused. */
+    val privateUntilMs: Long = 0,
+    /** Friends you hide from: they see you as offline. */
+    val hiddenFrom: List<String> = emptyList(),
+    /** Languages you listen in ("hindi", "punjabi", …), for mood mixes; empty: your country's main one. */
+    val musicLanguages: List<String> = emptyList(),
+) {
+    /** Sharing right now: on, and not paused by "Listen privately". */
+    fun sharingAt(nowMs: Long): Boolean = shareListening && nowMs >= privateUntilMs
+}
 
 private val Context.moodifySettingsDataStore by preferencesDataStore(name = "moodify_settings")
 
@@ -99,7 +113,11 @@ class SettingsStore(private val context: Context) {
             pauseHistory = values[PAUSE_HISTORY]?.toBooleanStrictOrNull() ?: false,
             skipSilence = values[SKIP_SILENCE]?.toBooleanStrictOrNull() ?: false,
             autoDownloadLiked = values[AUTO_DOWNLOAD_LIKED]?.toBooleanStrictOrNull() ?: false,
-            shareListening = values[SHARE_LISTENING]?.toBooleanStrictOrNull() ?: true,
+            shareListening = values[SHARE_LISTENING]?.toBooleanStrictOrNull() ?: false,
+            allowListenAlong = values[ALLOW_ALONG]?.toBooleanStrictOrNull() ?: true,
+            privateUntilMs = values[PRIVATE_UNTIL]?.toLongOrNull() ?: 0,
+            hiddenFrom = values[HIDDEN_FROM].orEmpty().split(',').filter(String::isNotBlank),
+            musicLanguages = values[MUSIC_LANGUAGES].orEmpty().split(',').filter(String::isNotBlank),
         )
     }
 
@@ -141,8 +159,13 @@ class SettingsStore(private val context: Context) {
         context.moodifySettingsDataStore.edit { values -> values[NORMALIZE_VOLUME] = enabled.toString() }
     }
 
-    suspend fun completeOnboarding(language: String, region: String, moods: List<String>) {
+    suspend fun setMusicLanguages(languages: List<String>) {
+        context.moodifySettingsDataStore.edit { values -> values[MUSIC_LANGUAGES] = languages.joinToString(",") }
+    }
+
+    suspend fun completeOnboarding(language: String, region: String, moods: List<String>, musicLanguages: List<String> = emptyList()) {
         context.moodifySettingsDataStore.edit { values ->
+            if (musicLanguages.isNotEmpty()) values[MUSIC_LANGUAGES] = musicLanguages.joinToString(",")
             values[LANGUAGE] = language.lowercase().take(8).ifBlank { "en" }
             putRegion(values, region)
             values[FAVORITE_MOODS] = moods.joinToString(",")
@@ -218,6 +241,39 @@ class SettingsStore(private val context: Context) {
         context.moodifySettingsDataStore.edit { values -> values[SHARE_LISTENING] = enabled.toString() }
     }
 
+    suspend fun setAllowListenAlong(enabled: Boolean) {
+        context.moodifySettingsDataStore.edit { values -> values[ALLOW_ALONG] = enabled.toString() }
+    }
+
+    /** Pauses sharing until [untilMs]; 0 ends the pause. */
+    suspend fun setPrivateUntil(untilMs: Long) {
+        context.moodifySettingsDataStore.edit { values -> values[PRIVATE_UNTIL] = untilMs.toString() }
+    }
+
+    suspend fun setHiddenFrom(code: String, hidden: Boolean) {
+        context.moodifySettingsDataStore.edit { values ->
+            val current = values[HIDDEN_FROM].orEmpty().split(',').filter(String::isNotBlank).toMutableSet()
+            if (hidden) current += code else current -= code
+            values[HIDDEN_FROM] = current.joinToString(",")
+        }
+    }
+
+    /**
+     * Sharing used to default to on. Once, on the first start of a build where it defaults to
+     * off, people who already had a code and never touched the switch keep sharing, so nobody
+     * silently disappears for their friends. Everyone else starts private and chooses when
+     * they create or restore a code.
+     */
+    suspend fun migrateShareListeningDefault(hadIdentity: suspend () -> Boolean) {
+        if (context.moodifySettingsDataStore.data.first()[SHARE_DEFAULT_MIGRATED] == "true") return
+        val keepSharing = hadIdentity()
+        context.moodifySettingsDataStore.edit { values ->
+            if (values[SHARE_DEFAULT_MIGRATED] == "true") return@edit
+            if (values[SHARE_LISTENING] == null && keepSharing) values[SHARE_LISTENING] = "true"
+            values[SHARE_DEFAULT_MIGRATED] = "true"
+        }
+    }
+
     suspend fun getVisitorData(): String? = context.moodifySettingsDataStore.data
         .first()[VISITOR_DATA]
         ?.trim()
@@ -257,5 +313,10 @@ class SettingsStore(private val context: Context) {
         private val SKIP_SILENCE = stringPreferencesKey("skip_silence")
         private val AUTO_DOWNLOAD_LIKED = stringPreferencesKey("auto_download_liked")
         private val SHARE_LISTENING = stringPreferencesKey("share_listening")
+        private val SHARE_DEFAULT_MIGRATED = stringPreferencesKey("share_listening_default_migrated")
+        private val ALLOW_ALONG = stringPreferencesKey("allow_listen_along")
+        private val PRIVATE_UNTIL = stringPreferencesKey("private_until_ms")
+        private val HIDDEN_FROM = stringPreferencesKey("hidden_from")
+        private val MUSIC_LANGUAGES = stringPreferencesKey("music_languages")
     }
 }

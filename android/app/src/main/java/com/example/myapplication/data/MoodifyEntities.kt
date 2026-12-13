@@ -347,7 +347,7 @@ interface MoodifyDao {
         SavedCollectionEntity::class,
         com.moodify.app.data.social.ChatMessageEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class MoodifyDatabase : RoomDatabase() {
@@ -363,7 +363,7 @@ abstract class MoodifyDatabase : RoomDatabase() {
                     context.applicationContext,
                     MoodifyDatabase::class.java,
                     DATABASE_NAME,
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build().also { instance = it }
             }
@@ -376,7 +376,7 @@ abstract class MoodifyDatabase : RoomDatabase() {
             context.applicationContext,
             MoodifyDatabase::class.java,
             databaseName,
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
             .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
             .build()
 
@@ -506,6 +506,14 @@ abstract class MoodifyDatabase : RoomDatabase() {
                     }
                     if (!exists) database.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
                 }
+            }
+        }
+
+        /** v10: replies quote the message they answer (chat.md §1). */
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN replyToMid TEXT")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN replyToText TEXT")
             }
         }
 

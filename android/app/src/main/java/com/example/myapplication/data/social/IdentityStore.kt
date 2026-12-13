@@ -30,6 +30,9 @@ data class StoredIdentity(
 class IdentityStore(context: Context) {
     private val prefs by lazy { context.applicationContext.getSharedPreferences("moodify_identity", Context.MODE_PRIVATE) }
 
+    /** Whether a code was ever made on this phone; cheap (no Keystore work). Reads disk: call off the main thread. */
+    fun exists(): Boolean = prefs.contains(KEY_SEED)
+
     fun load(): StoredIdentity? {
         val sealed = prefs.getString(KEY_SEED, null) ?: return null
         val iv = prefs.getString(KEY_IV, null) ?: return null

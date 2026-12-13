@@ -127,14 +127,17 @@ export function createApi({
   /** The caller's IP (Cloudflare sets it); null in tests and local tools, which skips IP limits. */
   const clientIp = (request) => request.headers.get('CF-Connecting-IP');
   const slowDown = (message = 'Too many requests. Wait a minute and try again.') => error(429, 'slow_down', message);
-  /** Wakes [code]'s devices that aren't connected live, so they fetch the inbox (chat.md §3). */
-  async function wake(code, liveDevices) {
+  /**
+   * Wakes [code]'s devices that aren't connected live (chat.md §3). [kind] is "message" (fetch the
+   * inbox) or "request" (a friend request: fetch your friend lists). Never any content.
+   */
+  async function wake(code, liveDevices, kind = 'message') {
     if (!push) return;
     const live = new Set(Array.isArray(liveDevices) ? liveDevices : []);
     const targets = (await store.listPushTokens(code)).filter((t) => !live.has(t.device));
     if (!targets.length) return;
     await defer(Promise.all(targets.map(async (t) => {
-      if ((await push({ platform: t.platform, token: t.token }, { kind: 'message' })) === 'gone') await store.deletePushToken(code, t.device);
+      if ((await push({ platform: t.platform, token: t.token }, { kind })) === 'gone') await store.deletePushToken(code, t.device);
     })).catch(() => {}));
   }
 
@@ -260,7 +263,8 @@ export function createApi({
       return json(202, { status: 'pending', user });
     }
     await store.insertFriendRequest({ a, b, requested_by: me.code, note, created_at: now() });
-    await notify(code, { type: 'friend.request', body: { code: me.code, displayName: me.display_name, note } });
+    const live = await notify(code, { type: 'friend.request', body: { code: me.code, displayName: me.display_name, note } });
+    await wake(code, live, 'request');
     return json(201, { status: 'pending', user });
   }
 

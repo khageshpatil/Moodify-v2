@@ -1,4 +1,11 @@
 <resources>
     <string name="app_name">Moodify</string>
     <string name="moodify_playback_channel">Moodify Playback</string>
+    <string name="widget_description">The song playing, with play, pause and skip</string>
+    <string name="widget_idle_title">Moodify</string>
+    <string name="widget_idle_subtitle">Tap to start listening</string>
+    <string name="widget_play">Play</string>
+    <string name="widget_pause">Pause</string>
+    <string name="widget_next">Next song</string>
+    <string name="widget_previous">Previous song</string>
 </resources>
