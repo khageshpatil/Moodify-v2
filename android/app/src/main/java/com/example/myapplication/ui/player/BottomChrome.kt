@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
@@ -57,7 +59,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -114,6 +115,10 @@ fun MiniPlayer(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
+    /** When the song failed, tapping the bar tries it again instead of just opening the player. */
+    onRetry: () -> Unit = {},
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
 ) {
     val track = state.currentTrack ?: return
     val artwork = LocalArtworkColors.current
@@ -167,8 +172,16 @@ fun MiniPlayer(
                     },
                 )
             }
-            .pressable(pressedScale = 0.98f, onClick = { scope.launch { sheet.expand() } })
-            .semantics { contentDescription = "Now playing: ${track.title} by ${track.artist}. Open player" },
+            .pressable(pressedScale = 0.98f, onClick = {
+                if (state.errorMessage != null) onRetry() else scope.launch { sheet.expand() }
+            })
+            .semantics {
+                contentDescription = if (state.errorMessage != null) {
+                    "Couldn't play ${track.title}. Double tap to try again"
+                } else {
+                    "Now playing: ${track.title} by ${track.artist}. Open player"
+                }
+            },
     ) {
         Row(
             Modifier
@@ -200,14 +213,24 @@ fun MiniPlayer(
                     )
                     Text(
                         when {
-                            state.phase is com.moodify.app.player.PlaybackPhase.Resolving -> "Finding a stream…"
-                            state.errorMessage != null -> "Tap to retry"
+                            state.errorMessage != null -> "Couldn't play · tap to retry"
+                            state.phase is com.moodify.app.player.PlaybackPhase.Resolving -> "Starting…"
                             else -> shown.artist
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (onToggleFavorite != null) {
+                IconButton(onClick = onToggleFavorite) {
+                    Icon(
+                        if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isFavorite) "Remove from Liked songs" else "Add to Liked songs",
+                        tint = if (isFavorite) artwork.accent else colors.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
@@ -253,7 +276,8 @@ private fun SpinningArtwork(
             shape = CircleShape,
             modifier = Modifier
                 .size(40.dp)
-                .rotate(rotation.value),
+                // Read in the draw phase: a spinning cover must not recompose every frame.
+                .graphicsLayer { rotationZ = rotation.value },
         )
         // Spindle hole sells the "record" look.
         Box(

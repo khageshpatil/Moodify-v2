@@ -74,6 +74,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -287,7 +289,7 @@ fun FullPlayer(
                                 color = Color.White,
                                 maxLines = 1,
                                 modifier = Modifier
-                                    .basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 2_000)
+                                    .basicMarquee(iterations = 2, initialDelayMillis = 2_000)
                                     .semantics { heading() },
                             )
                             Text(
@@ -645,14 +647,27 @@ private fun PlaybackStatus(phase: PlaybackPhase, onRetry: () -> Unit, onSkip: ()
                     TextButton(onClick = onSkip) { Text("Skip", color = Color.White.copy(alpha = 0.7f)) }
                 }
             }
-            is PlaybackPhase.Resolving -> Row(Modifier.padding(top = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(12.dp), color = Color.White.copy(alpha = 0.7f), strokeWidth = 1.5.dp)
-                Spacer(Modifier.width(Spacing.sm))
-                Text(
-                    if (phase.attempt == 0) "Finding the best stream…" else "Trying another source…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f),
-                )
+            is PlaybackPhase.Resolving -> {
+                // Quiet at first; after a few seconds say so, and make Skip easy to reach.
+                var slow by remember(phase) { mutableStateOf(false) }
+                LaunchedEffect(phase) {
+                    kotlinx.coroutines.delay(4_000)
+                    slow = true
+                }
+                val taking = slow || phase.attempt > 0
+                Row(Modifier.padding(top = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(12.dp), color = Color.White.copy(alpha = 0.7f), strokeWidth = 1.5.dp)
+                    Spacer(Modifier.width(Spacing.sm))
+                    Text(
+                        if (taking) "Taking longer than usual…" else "Starting your song…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (taking) {
+                        TextButton(onClick = onSkip) { Text("Skip", color = Color.White.copy(alpha = 0.85f)) }
+                    }
+                }
             }
             else -> Unit
         }

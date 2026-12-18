@@ -22,17 +22,20 @@ import com.moodify.app.R
  * stacking that friend's latest messages.
  */
 class ChatNotifier(private val context: Context) {
-    private val recent = mutableMapOf<String, MutableList<String>>()
+    /** Each friend's latest lines with the time they arrived, so the stack shows real times. */
+    private val recent = mutableMapOf<String, MutableList<Pair<String, Long>>>()
 
     fun show(peer: String, name: String, preview: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         ensureChannel()
-        val lines = synchronized(recent) { recent.getOrPut(peer) { mutableListOf() }.apply { add(preview); while (size > 5) removeAt(0) }.toList() }
+        val lines = synchronized(recent) {
+            recent.getOrPut(peer) { mutableListOf() }.apply { add(preview to System.currentTimeMillis()); while (size > 5) removeAt(0) }.toList()
+        }
         val sender = Person.Builder().setName(name).setKey(peer).build()
         val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
-        lines.forEach { style.addMessage(it, System.currentTimeMillis(), sender) }
+        lines.forEach { (text, at) -> style.addMessage(text, at, sender) }
         val open = Intent(Intent.ACTION_VIEW, Uri.parse("moodify://chat/$peer"), context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val notification = NotificationCompat.Builder(context, CHANNEL)

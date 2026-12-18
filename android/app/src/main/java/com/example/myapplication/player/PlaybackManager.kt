@@ -483,10 +483,10 @@ class PlaybackManager private constructor(private val context: Context) {
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
                         "No internet connection."
                     PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                        "Audio stream unavailable; retrying another YouTube client may help."
+                        "This song isn't available right now."
                     PlaybackException.ERROR_CODE_TIMEOUT ->
                         "Connection timed out."
-                    else -> "Playback failed. Please try again."
+                    else -> "Couldn't play this song. Try again."
                 }
                 android.util.Log.e(
                     "MoodifyPlayer",
@@ -568,6 +568,26 @@ class PlaybackManager private constructor(private val context: Context) {
     // ── Playback Controls ────────────────────────────────────────────────────
 
     fun playTrack(track: Track, newQueue: List<Track> = listOf(track), source: String? = null) {
+        // Offline, a song that isn't saved or cached cannot play. Don't throw away the music
+        // that is playing for it: say so and carry on.
+        val now = _state.value
+        if (now.currentTrack != null && track.id != now.currentTrack.id && track.id !in now.downloadedTrackIds &&
+            !com.moodify.app.data.Connectivity.isOnline(context)
+        ) {
+            scope.launch {
+                val cached = withContext(Dispatchers.IO) { isFullyCached(streamCacheKey(track.id)) }
+                if (cached) {
+                    playTrackNow(track, newQueue, source)
+                } else {
+                    _notices.tryEmit("You're offline. “${track.title}” isn't saved, so it can't play right now.")
+                }
+            }
+            return
+        }
+        playTrackNow(track, newQueue, source)
+    }
+
+    private fun playTrackNow(track: Track, newQueue: List<Track>, source: String?) {
         stopPreview()
         if (!YOUTUBE_VIDEO_ID_REGEX.matches(track.id)) {
             setError("This track cannot be played. Please choose another result.")
@@ -1598,6 +1618,11 @@ class PlaybackManager private constructor(private val context: Context) {
      * joins this one (the resolver shares a lookup that's already running) instead of starting
      * again. Songs that are downloaded or fully saved need no lookup, so none is made.
      */
+    /** Get the slow first-play machinery ready in the background (setup screens, app start). */
+    fun warmUp() {
+        scope.launch(Dispatchers.IO) { runCatching { streamResolver.warmUp() } }
+    }
+
     private fun warmStream(videoId: String) {
         scope.launch(Dispatchers.IO) {
             if (downloadManager.get(videoId) != null || isFullyCached(streamCacheKey(videoId))) return@launch

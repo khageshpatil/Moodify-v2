@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
+/** A song that could not be downloaded, so the app can say so instead of letting it vanish. */
+data class DownloadFailure(val track: Track, val noSpace: Boolean)
+
 /** A download that is queued or running, for the Downloads screen. */
 data class ActiveDownload(val track: Track, val progress: Int?, val isRunning: Boolean)
 
@@ -35,6 +38,11 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val track = inputData.getString(KEY_TRACK)
             ?.let { runCatching { Gson().fromJson(it, Track::class.java) }.getOrNull() }
             ?: return Result.failure()
+        // Not enough room: say so now instead of failing half way through a file.
+        if (applicationContext.filesDir.usableSpace < MIN_FREE_BYTES) {
+            reportFailure(track, noSpace = true)
+            return Result.failure()
+        }
         // The player owns ExoPlayer, which must be created on the main thread.
         val manager = withContext(Dispatchers.Main) { PlaybackManager.getInstance(applicationContext) }
         return try {
@@ -47,8 +55,41 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
+            if (runAttemptCount < MAX_ATTEMPTS) {
+                Result.retry()
+            } else {
+                reportFailure(track, noSpace = applicationContext.filesDir.usableSpace < MIN_FREE_BYTES)
+                Result.failure()
+            }
         }
+    }
+
+    /** In the app: a message with Retry. Out of the app: a quiet notification (if allowed). */
+    private fun reportFailure(track: Track, noSpace: Boolean) {
+        failures.tryEmit(DownloadFailure(track, noSpace))
+        val context = applicationContext
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        val manager = context.getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL) == null) {
+            manager.createNotificationChannel(
+                android.app.NotificationChannel(CHANNEL, "Downloads", android.app.NotificationManager.IMPORTANCE_LOW),
+            )
+        }
+        val open = android.app.PendingIntent.getActivity(
+            context, 0, android.content.Intent(context, com.moodify.app.MainActivity::class.java),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = androidx.core.app.NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(com.moodify.app.R.drawable.ic_launcher_foreground)
+            .setContentTitle("Couldn't download ${track.title}")
+            .setContentText(if (noSpace) "Your phone is almost out of space." else "Open Moodify to try again.")
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        runCatching { manager.notify(("dl-fail-" + track.id).hashCode(), notification) }
     }
 
     companion object {
@@ -57,6 +98,12 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         private const val KEY_TRACK = "track"
         private const val KEY_PROGRESS = "progress"
         private const val MAX_ATTEMPTS = 2
+        private const val CHANNEL = "moodify_downloads"
+        /** A song is 3-10 MB; keep some room for the phone itself. */
+        private const val MIN_FREE_BYTES = 100L * 1024 * 1024
+
+        /** Downloads that gave up. The app shows each one once, with Retry. */
+        val failures = kotlinx.coroutines.flow.MutableSharedFlow<DownloadFailure>(extraBufferCapacity = 8)
 
         /** Settings › Download on Wi-Fi only: new downloads wait for an unmetered network. */
         @Volatile

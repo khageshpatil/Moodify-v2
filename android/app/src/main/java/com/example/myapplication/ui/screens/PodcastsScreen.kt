@@ -78,7 +78,7 @@ class PodcastsViewModel : ViewModel() {
                     continueListening = started,
                     sections = result.getOrDefault(emptyList()),
                     isLoading = false,
-                    error = result.exceptionOrNull()?.let { e -> e.message?.takeIf(String::isNotBlank) ?: "Couldn't load podcasts." },
+                    error = result.exceptionOrNull()?.let { e -> com.moodify.app.ui.designsystem.plainError(e.message, "Couldn't load podcasts.") },
                 )
             }
         }

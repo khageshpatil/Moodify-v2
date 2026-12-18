@@ -142,6 +142,16 @@ class SocialClient(
         call("PUT", "/v1/blocks/$code", JSONObject(), token)
     }
 
+    /** Codes you've blocked, newest information first as the server lists them. */
+    suspend fun blocks(token: String): List<String> {
+        val array = call("GET", "/v1/blocks", null, token).optJSONArray("blocked") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { array.optJSONObject(it)?.optString("code")?.takeIf(String::isNotBlank) }
+    }
+
+    suspend fun unblock(token: String, code: String) {
+        call("DELETE", "/v1/blocks/$code", null, token)
+    }
+
     suspend fun report(token: String, code: String, reason: String, evidence: String?) {
         call("POST", "/v1/reports", JSONObject().put("code", code).put("reason", reason).put("evidence", evidence), token)
     }

@@ -35,9 +35,17 @@ class FriendsViewModel : ViewModel() {
 
     fun accept(user: SocialUser) = run { social.answer(user.code, accept = true); say("You and ${user.displayName} are now friends.") }
 
-    fun ignore(user: SocialUser) = run { social.answer(user.code, accept = false) }
+    fun ignore(user: SocialUser) = run { social.answer(user.code, accept = false); say("Ignored. ${user.displayName} won't be told.") }
 
     fun remove(user: SocialUser) = run { social.remove(user.code); say("Removed ${user.displayName}.") }
+
+    /** Takes back a request you sent (the server treats it as removing the pending friendship). */
+    fun cancelRequest(user: SocialUser) = run { social.remove(user.code); say("Request to ${user.displayName} cancelled.") }
+
+    fun loadBlocked() = run { social.loadBlocked() }
+
+    fun unblock(person: com.moodify.app.data.social.BlockedPerson) =
+        run { social.unblock(person.code); say("Unblocked ${person.name ?: person.code}. You can add each other again.") }
 
     fun block(user: SocialUser) = run { social.block(user.code); say("Blocked ${user.displayName}. They won't be told.") }
 

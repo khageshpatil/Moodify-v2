@@ -101,6 +101,8 @@ fun DiscoverDeck(
     // card being looked at never swaps. Order and position survive leaving Home.
     var deckIds by rememberSaveable { mutableStateOf(tracks.map { it.id }) }
     var index by rememberSaveable { mutableIntStateOf(0) }
+    // Songs you swiped away: a refresh must not deal them straight back.
+    var skipped by rememberSaveable { mutableStateOf(listOf<String>()) }
     val known = remember { HashMap<String, Track>() }
     tracks.forEach { known[it.id] = it }
     val deck = deckIds.mapNotNull { known[it] }
@@ -108,7 +110,7 @@ fun DiscoverDeck(
         val ids = tracks.map { it.id }
         if (ids == deckIds) return@LaunchedEffect
         val showing = deck.drop(index).take(VISIBLE_CARDS).map { it.id }
-        deckIds = showing + ids.filterNot { it in showing }
+        deckIds = showing + ids.filterNot { it in showing || it in skipped }
         index = 0
     }
     // Refresh (on the empty deck) may bring back the same songs: then start them again.
@@ -117,7 +119,7 @@ fun DiscoverDeck(
         if (!refreshing) return@LaunchedEffect
         kotlinx.coroutines.delay(3_000)
         if (index >= deck.size) {
-            deckIds = tracks.map { it.id }
+            deckIds = tracks.map { it.id }.filterNot { it in skipped }.ifEmpty { tracks.map { it.id } }
             index = 0
         }
         refreshing = false
@@ -164,7 +166,7 @@ fun DiscoverDeck(
                 when (verdict) {
                     DeckVerdict.LIKE -> onLike(track)
                     DeckVerdict.QUEUE -> onQueue(track)
-                    DeckVerdict.SKIP -> Unit
+                    DeckVerdict.SKIP -> skipped = (skipped + track.id).takeLast(200)
                 }
                 lastVerdict = verdict
                 index += 1

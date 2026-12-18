@@ -154,19 +154,20 @@ fun LibraryScreen(
                     Modifier.padding(horizontal = Spacing.gutter),
                     verticalArrangement = Arrangement.spacedBy(Spacing.md),
                 ) {
-                    CollectionTile(
-                        title = "Liked songs",
-                        subtitle = countLabel(likedCount),
-                        icon = Icons.Rounded.Favorite,
-                        colors = listOf(Color(0xFF7C4DFF), Color(0xFFE5579B)),
-                        onClick = onOpenLiked,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
-                        large = true,
-                    )
+                    // Four shortcuts in a 2×2 block, so the playlists you made start on the first
+                    // screen instead of below four large tiles.
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
                         CollectionTile(
+                            title = "Liked songs",
+                            subtitle = countLabel(likedCount),
+                            icon = Icons.Rounded.Favorite,
+                            colors = listOf(Color(0xFF7C4DFF), Color(0xFFE5579B)),
+                            onClick = onOpenLiked,
+                            modifier = Modifier.weight(1f).heightIn(min = 96.dp),
+                        )
+                        CollectionTile(
                             title = "Your listening",
-                            subtitle = "Top songs & artists",
+                            subtitle = "Songs & artists",
                             icon = Icons.Rounded.Insights,
                             colors = listOf(MoodHues[5], MoodHues[4]),
                             onClick = onOpenStats,
@@ -272,7 +273,8 @@ fun LibraryScreen(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        IconButton(onClick = { grid = !grid }) {
+                        // One or two playlists as huge squares look empty: the toggle matters from three.
+                        if (playlists.size > 2) IconButton(onClick = { grid = !grid }) {
                             Icon(
                                 if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
                                 contentDescription = if (grid) "Show as list" else "Show as grid",
@@ -293,7 +295,7 @@ fun LibraryScreen(
                         onAction = { showCreate = true },
                     )
                 }
-            } else if (grid) {
+            } else if (grid && sorted.size > 2) {
                 items(sorted.chunked(2), key = { row -> row.joinToString { it.id } }) { row ->
                     Row(
                         Modifier.padding(horizontal = Spacing.gutter),

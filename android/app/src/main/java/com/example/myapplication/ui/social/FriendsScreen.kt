@@ -111,6 +111,10 @@ fun FriendsScreen(
     /** Friends you hide from (they see you offline). */
     hiddenFrom: List<String> = emptyList(),
     onSetHidden: (SocialUser, Boolean) -> Unit = { _, _ -> },
+    /** Takes back a request you sent. */
+    onCancelRequest: (SocialUser) -> Unit = {},
+    onLoadBlocked: () -> Unit = {},
+    onUnblock: (com.moodify.app.data.social.BlockedPerson) -> Unit = {},
 ) {
     val actions = LocalMoodifyActions.current
     val context = LocalContext.current
@@ -119,6 +123,7 @@ fun FriendsScreen(
     var profileFor by remember { mutableStateOf<SocialUser?>(null) }
     var showingCode by rememberSaveable { mutableStateOf(false) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
+    var showBlocked by rememberSaveable { mutableStateOf(false) }
     /** The code to put in the Add dialog: from a scan, or from an invite link. */
     var scanned by rememberSaveable { mutableStateOf(prefillCode) }
     // An invite link can arrive while this screen is already showing. MainActivity clears
@@ -137,6 +142,8 @@ fun FriendsScreen(
         )
     }
     LaunchedEffect(state.myCode, state.serverConfigured) { if (state.myCode != null) onRefresh() }
+    // Blocked people are only fetched once the friends list itself loaded: no point asking a dead server twice.
+    LaunchedEffect(state.friendsLoaded) { if (state.friendsLoaded) onLoadBlocked() }
 
     val friends = state.lists.friends
     val listening = friends.mapNotNull { friend -> state.presence[friend.code]?.takeIf { it.online && it.playing && it.track != null }?.let { friend to it } }
@@ -171,6 +178,16 @@ fun FriendsScreen(
                 item(key = "setup") { FriendsIntro(onGetCode = onOpenAccount) }
                 return@LazyColumn
             }
+
+            item(key = "alertsOff") { AlertsOffRow() }
+
+            // Until the list has come from the server once, an empty list means "don't know yet":
+            // never tell someone with friends to "add your first friend".
+            if (state.serverConfigured && !state.friendsLoaded) {
+                item(key = "unloaded") { FriendsUnavailable(loading = state.loading || state.error == null, onRetry = onRefresh) }
+                return@LazyColumn
+            }
+            if (state.error != null) item(key = "stale") { StaleListNote(onRetry = onRefresh) }
 
             if (state.lists.incoming.isNotEmpty()) {
                 item(key = "requestsHeader") { SmallHeader("Requests · ${state.lists.incoming.size}") }
@@ -269,8 +286,17 @@ fun FriendsScreen(
                 }
             }
             if (state.lists.outgoing.isNotEmpty()) {
+                item(key = "outgoingHeader") { SmallHeader("Sent requests · ${state.lists.outgoing.size}") }
                 items(state.lists.outgoing, key = { "out:${it.code}" }) { user ->
                     FriendRow(user, presence = null, waiting = true, onOpen = { profileFor = user })
+                }
+            }
+            val blocked = state.blocked.orEmpty()
+            if (blocked.isNotEmpty()) {
+                item(key = "blocked") {
+                    TextButton(onClick = { showBlocked = true }, modifier = Modifier.padding(horizontal = Spacing.sm)) {
+                        Text("Blocked people · ${blocked.size}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -305,13 +331,21 @@ fun FriendsScreen(
             onDismiss = { profileFor = null },
         )
     }
+    val blockedNow = state.blocked.orEmpty()
+    // The last person was unblocked: close the dialog, and don't let it reopen by itself later.
+    LaunchedEffect(blockedNow.isEmpty()) { if (blockedNow.isEmpty()) showBlocked = false }
+    if (showBlocked && blockedNow.isNotEmpty()) {
+        BlockedDialog(blockedNow, onUnblock = onUnblock, onDismiss = { showBlocked = false })
+    }
     menuFor?.let { user ->
+        val pending = state.lists.outgoing.any { it.code == user.code }
         FriendMenu(
             user = user,
+            pending = pending,
             hidden = user.code in hiddenFrom,
             onSetHidden = { hide -> onSetHidden(user, hide); menuFor = null },
             onDismiss = { menuFor = null },
-            onRemove = { onRemove(user); menuFor = null },
+            onRemove = { if (pending) onCancelRequest(user) else onRemove(user); menuFor = null },
             onBlock = { onBlock(user); menuFor = null },
             onReport = { reason -> onReport(user, reason); menuFor = null },
             onMessage = null,
@@ -443,7 +477,9 @@ private fun AddFriendDialog(initialCode: String, onScan: () -> Unit, onDismiss: 
                 )
                 OutlinedTextField(
                     value = code,
-                    onValueChange = { code = it.take(20) },
+                    // A pasted share text ("Add me on Moodify: MOOD-…\nhttps://…") is longer than a code:
+                    // pull the code out instead of cutting it off.
+                    onValueChange = { typed -> code = if (typed.length > 20) (codeFromScan(typed) ?: typed.take(20)) else typed },
                     label = { Text("Their Moodify code") },
                     placeholder = { Text("MOOD-XXXX-XXXX") },
                     singleLine = true,
@@ -476,6 +512,8 @@ private fun FriendMenu(
     onMessage: (() -> Unit)? = null,
     hidden: Boolean = false,
     onSetHidden: (Boolean) -> Unit = {},
+    /** A request you sent, not a friend yet: "Cancel request" instead of "Remove friend". */
+    pending: Boolean = false,
 ) {
     var confirm by remember { mutableStateOf<String?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -490,16 +528,20 @@ private fun FriendMenu(
             }
             Spacer(Modifier.height(Spacing.lg))
             onMessage?.let { TextButton(onClick = it, modifier = Modifier.fillMaxWidth()) { Text("Message") } }
-            TextButton(onClick = { onSetHidden(!hidden) }, modifier = Modifier.fillMaxWidth()) {
+            if (!pending) TextButton(onClick = { onSetHidden(!hidden) }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (hidden) "Show ${user.displayName} what I play" else "Hide what I play from ${user.displayName}")
             }
-            TextButton(onClick = { confirm = "remove" }, modifier = Modifier.fillMaxWidth()) { Text("Remove friend") }
+            TextButton(onClick = { confirm = "remove" }, modifier = Modifier.fillMaxWidth()) { Text(if (pending) "Cancel request" else "Remove friend") }
             TextButton(onClick = { confirm = "block" }, modifier = Modifier.fillMaxWidth()) { Text("Block", color = MaterialTheme.colorScheme.error) }
             TextButton(onClick = { confirm = "report" }, modifier = Modifier.fillMaxWidth()) { Text("Report", color = MaterialTheme.colorScheme.error) }
         }
     }
     when (confirm) {
-        "remove" -> Confirm("Remove ${user.displayName}?", "You'll stop seeing each other's music.", "Remove", onRemove) { confirm = null }
+        "remove" -> if (pending) {
+            Confirm("Cancel your request to ${user.displayName}?", "They won't be told. You can send another later.", "Cancel request", onRemove) { confirm = null }
+        } else {
+            Confirm("Remove ${user.displayName}?", "You'll stop seeing each other's music.", "Remove", onRemove) { confirm = null }
+        }
         "block" -> Confirm("Block ${user.displayName}?", "They won't be able to add you or send you anything, and they won't be told.", "Block", onBlock) { confirm = null }
         "report" -> ReportDialog(onReport = onReport, onDismiss = { confirm = null })
     }
@@ -751,4 +793,79 @@ private fun FriendChatRow(
             }
         }
     }
+}
+
+/** The list hasn't loaded yet: a spinner, or why not and how to try again. Never an empty list. */
+@Composable
+private fun FriendsUnavailable(loading: Boolean, onRetry: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.gutter, vertical = Spacing.xl), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (loading) {
+            androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+            Spacer(Modifier.height(Spacing.md))
+            Text("Loading your friends…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text("Couldn't reach Moodify", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Your friends and chats will show up as soon as you're back online.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.padding(vertical = Spacing.sm),
+            )
+            FilledTonalButton(onClick = onRetry) { Text("Try again") }
+        }
+    }
+}
+
+/** The list on screen is the last one we got; the server can't be reached right now. */
+@Composable
+private fun StaleListNote(onRetry: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.gutter)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(start = Spacing.lg, end = Spacing.xs, top = Spacing.xs, bottom = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Can't reach Moodify right now. This may be out of date.",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onRetry) { Text("Retry") }
+    }
+}
+
+@Composable
+private fun BlockedDialog(
+    blocked: List<com.moodify.app.data.social.BlockedPerson>,
+    onUnblock: (com.moodify.app.data.social.BlockedPerson) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Blocked people") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "They can't add you or send you anything, and they aren't told. Unblocking doesn't make you friends again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(Spacing.sm))
+                blocked.forEach { person ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(person.name ?: "Moodify user", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(person.code, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { onUnblock(person) }) { Text("Unblock") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
 }

@@ -111,10 +111,8 @@ class MoodifyPlaybackService : MediaLibraryService() {
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
                 val state = PlaybackManager.instance.state.value
                 val children = when (parentId) {
-                    ROOT_ID -> listOf(
-                        browsableItem("queue", "Queue"),
-                        browsableItem("downloads", "Downloads")
-                    )
+                    // Only what has contents: an empty "Downloads" folder in a car is a dead end.
+                    ROOT_ID -> listOf(browsableItem("queue", "Queue"))
                     "queue" -> state.queue.map { track ->
                         MediaItem.Builder()
                             .setMediaId(track.id)

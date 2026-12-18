@@ -80,7 +80,12 @@ data class SocialState(
     val error: String? = null,
     /** Friends typing to you right now: code to when the hint expires (ms). */
     val typing: Map<String, Long> = emptyMap(),
+    /** People you've blocked (name when this phone remembers it). Null until loaded. */
+    val blocked: List<BlockedPerson>? = null,
 )
+
+/** Someone you blocked. [name] is only known if you blocked them from this phone. */
+data class BlockedPerson(val code: String, val name: String?)
 
 /** A quick reaction from a friend you listen along with, floated over the cover. */
 data class AlongReaction(val from: String, val emoji: String, val atMs: Long = System.currentTimeMillis())
@@ -338,13 +343,30 @@ class SocialRepository(
 
     suspend fun answer(code: String, accept: Boolean) = withToken { client.answerRequest(it, code, accept); refresh() }
     suspend fun remove(code: String) = withToken { client.removeFriend(it, code); refresh() }
+    /** Who you've blocked, from the server; names come from this phone when it knows them. */
+    suspend fun loadBlocked() {
+        val token = token() ?: return
+        val codes = runCatching { client.blocks(token) }.getOrNull() ?: return
+        _state.update { s -> s.copy(blocked = codes.map { BlockedPerson(it, prefs.getString(KEY_BLOCK_NAME + it, null)) }) }
+    }
+
+    suspend fun unblock(code: String) = withToken {
+        client.unblock(it, code)
+        prefs.edit().remove(KEY_BLOCK_NAME + code).apply()
+        _state.update { s -> s.copy(blocked = s.blocked?.filterNot { p -> p.code == code }) }
+    }
+
     suspend fun block(code: String) = withToken {
+        // Remember the name: the server only keeps the code, and "who is MOOD-…?" helps if you change your mind.
+        _state.value.lists.let { l -> (l.friends + l.incoming + l.outgoing).firstOrNull { u -> u.code == code }?.displayName }
+            ?.let { name -> prefs.edit().putString(KEY_BLOCK_NAME + code, name).apply() }
         client.block(it, code)
         runCatching { chat.deleteThread(code) }
         notifier.cancel(code)
         _state.update { s -> s.copy(presence = s.presence - code, shared = s.shared.filterNot { item -> item.fromCode == code }) }
         persistInbox()
         refresh()
+        loadBlocked()
     }
     suspend fun report(code: String, reason: String) = withToken { client.report(it, code, reason, evidence = null) }
 
@@ -641,7 +663,7 @@ class SocialRepository(
         reconnectJob?.cancel()
         socket?.close(1000, "background")
         socket = null
-        _state.update { it.copy(connected = false) }
+        _state.update { it.copy(connected = false, presence = it.presence.mapValues { (_, p) -> if (p.online) p.copy(online = false, playing = false) else p }) }
     }
 
     private fun scheduleReconnect() {
@@ -678,7 +700,8 @@ class SocialRepository(
             if (socket !== webSocket) return
             socket = null
             if (response?.code == 401) session = null
-            _state.update { it.copy(connected = false) }
+            // Without the live link, "listening now" and the green dots can't be trusted.
+            _state.update { it.copy(connected = false, presence = it.presence.mapValues { (_, p) -> if (p.online) p.copy(online = false, playing = false) else p }) }
             scheduleReconnect()
         }
     }
@@ -871,6 +894,7 @@ class SocialRepository(
         const val STATUS_READ = "read"
         const val KEY_RECEIPT_PREFIX = "receipt_"
         const val KEY_NOTIFIED_REQUESTS = "notified_requests"
+        const val KEY_BLOCK_NAME = "block_name_"
     }
 }
 

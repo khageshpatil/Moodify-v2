@@ -46,15 +46,29 @@ class MoodifyWidget : AppWidgetProvider() {
         if (action !in setOf(ACTION_TOGGLE, ACTION_NEXT, ACTION_PREVIOUS)) return
         val player = PlaybackManager.getInstance(context.applicationContext)
         follow(context, player.state)
-        if (player.state.value.currentTrack == null) {
-            // Nothing to play yet: open Moodify instead of doing nothing.
-            context.startActivity(openApp(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return
-        }
-        when (action) {
-            ACTION_TOGGLE -> player.togglePlayPause()
-            ACTION_NEXT -> player.playNext()
-            ACTION_PREVIOUS -> player.playPrevious()
+        // After Android ended the app, the last queue comes back a moment after the player is
+        // built. Give it that moment before deciding there is nothing to play.
+        val pending = goAsync()
+        scope.launch {
+            try {
+                var waited = 0
+                while (player.state.value.currentTrack == null && waited < RESTORE_WAIT_MS) {
+                    kotlinx.coroutines.delay(100)
+                    waited += 100
+                }
+                if (player.state.value.currentTrack == null) {
+                    // Nothing to play yet: open Moodify instead of doing nothing.
+                    context.startActivity(openApp(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } else {
+                    when (action) {
+                        ACTION_TOGGLE -> player.togglePlayPause()
+                        ACTION_NEXT -> player.playNext()
+                        ACTION_PREVIOUS -> player.playPrevious()
+                    }
+                }
+            } finally {
+                pending.finish()
+            }
         }
     }
 
@@ -76,6 +90,7 @@ class MoodifyWidget : AppWidgetProvider() {
         private const val ACTION_NEXT = "com.moodify.app.widget.NEXT"
         private const val ACTION_PREVIOUS = "com.moodify.app.widget.PREVIOUS"
         private const val ART_PX = 192
+        private const val RESTORE_WAIT_MS = 2_000
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         @Volatile private var following: StateFlow<PlaybackState>? = null

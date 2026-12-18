@@ -136,6 +136,19 @@ class InnerTubeStreamResolver(
      * [keepItag] is the format of a partly saved copy: when offered, it wins over [quality]
      * so the saved bytes stay usable. Downloads always resolve at the default, the best available.
      */
+    /**
+     * Builds the slow one-time parts of playback (the PO-token engine and a visitor id) before the
+     * first song is asked for. The first play of a fresh install waited on these for ~20 s; the
+     * token itself is thrown away, any public video id will do. Safe to call more than once.
+     */
+    suspend fun warmUp() {
+        val provider = poTokenProvider ?: return
+        runCatching {
+            val token = provider.tokenFor(WARM_UP_VIDEO_ID, visitorData)
+            rememberVisitorData(token.visitorData)
+        }.onFailure { if (it is CancellationException) throw it }
+    }
+
     suspend fun resolve(
         videoId: String,
         profileOffset: Int = 0,
@@ -781,6 +794,7 @@ class InnerTubeStreamResolver(
 
     companion object {
         private const val TAG = "InnerTubeResolver"
+        private const val WARM_UP_VIDEO_ID = "jNQXAC9IZGU"
         private const val URL_EXPIRY_SAFETY_MS = 30_000L
         private const val VISITOR_DATA_RETRY_MS = 60_000L
         private const val PLAYER_SCRIPT_URL_TTL_MS = 6L * 60L * 60L * 1_000L

@@ -35,6 +35,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -243,7 +245,7 @@ fun FriendProfileSheet(
             if (onMore != null) {
                 Spacer(Modifier.height(Spacing.md))
                 TextButton(onClick = onMore, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (isFriend) "Remove, block or report" else "Block or report", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (isFriend) "Remove, block or report" else "Cancel, block or report", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -336,5 +338,68 @@ fun AddFirstFriend(onScan: () -> Unit, onShowCode: () -> Unit) {
             androidx.compose.material3.Button(onClick = onScan) { Text("Scan a code") }
             FilledTonalButton(onClick = onShowCode) { Text("Show my code") }
         }
+    }
+}
+
+/**
+ * Friends' songs and messages reach you as notifications. If alerts are off (Android 13+ asks
+ * first, and many people refuse a dialog with no context), say so here with one tap to fix it:
+ * ask once more if we still can, otherwise open the app's notification settings.
+ */
+@Composable
+fun AlertsOffRow(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var enabled by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+    // Back from Android's settings (or the permission dialog): look again.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                enabled = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted -> enabled = granted || androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    if (enabled) return
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.gutter)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(start = Spacing.lg, end = Spacing.xs, top = Spacing.xs, bottom = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Alerts are off", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Text(
+                "You won't hear when a friend sends you a song or a message.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+        TextButton(onClick = {
+            val activity = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<android.app.Activity>().firstOrNull()
+            val canAsk = android.os.Build.VERSION.SDK_INT >= 33 &&
+                (activity == null || androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, android.Manifest.permission.POST_NOTIFICATIONS) ||
+                    !context.getSharedPreferences("moodify_ui", Context.MODE_PRIVATE).getBoolean("asked_alerts_row", false))
+            if (canAsk) {
+                context.getSharedPreferences("moodify_ui", Context.MODE_PRIVATE).edit().putBoolean("asked_alerts_row", true).apply()
+                launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }) { Text("Turn on") }
     }
 }

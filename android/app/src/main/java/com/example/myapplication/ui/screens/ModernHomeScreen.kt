@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -216,7 +218,7 @@ fun HomeScreen(
                     item(key = "quickpicks") {
                         Column {
                             if (state.quickPicksArePersonal) {
-                                SectionHeader(title = "Discover", eyebrow = "Swipe → to like · ← to skip")
+                                SectionHeader(title = "Discover", eyebrow = "Swipe → like · ← skip · ↑ queue")
                                 Spacer(Modifier.height(Spacing.md))
                                 com.moodify.app.ui.designsystem.DiscoverDeck(
                                     tracks = state.quickPicks,
@@ -224,6 +226,11 @@ fun HomeScreen(
                                     onLike = { track -> if (track.id !in favoriteIds) actions.toggleFavorite(track) },
                                     onQueue = actions.addToQueue,
                                     onRefresh = onRefreshDiscover,
+                                    // On a tablet the card stays card-sized instead of a banner.
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .wrapContentWidth(Alignment.CenterHorizontally)
+                                        .widthIn(max = 560.dp),
                                     onUnlike = { track -> if (track.id in favoriteIds) actions.toggleFavorite(track) },
                                     onPreview = onPreview,
                                     musicPlaying = com.moodify.app.ui.designsystem.LocalNowPlaying.current.isPlaying,

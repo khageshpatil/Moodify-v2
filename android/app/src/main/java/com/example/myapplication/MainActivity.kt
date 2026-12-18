@@ -14,6 +14,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -208,6 +210,8 @@ class MainActivity : ComponentActivity() {
                         if (done) {
                             MoodifyApp(viewModel)
                         } else {
+                            // While language and mood are being chosen, get playback ready.
+                            androidx.compose.runtime.LaunchedEffect(Unit) { viewModel.warmUpPlayback() }
                             com.moodify.app.ui.screens.OnboardingScreen(onFinish = viewModel::completeOnboarding)
                         }
                     }
@@ -250,19 +254,26 @@ class MainActivity : ComponentActivity() {
         when (link) {
             is MoodifyLink.AddFriend -> {
                 viewModel.openFriendInvite(link.code)
-                link.song?.let { song -> song.toTrack().let { viewModel.playTrack(it, listOf(it)) } }
+                // A link from a friend shouldn't start music by itself (a quiet room, headphones
+                // out): offer the song instead.
+                link.song?.let { song ->
+                    val track = song.toTrack()
+                    viewModel.say("A friend shared “${track.title}”", "Play") { viewModel.playTrack(track, listOf(track)) }
+                }
             }
             is MoodifyLink.Chat -> viewModel.openChat(link.code)
             is MoodifyLink.LinkDevice -> viewModel.openDeviceLink(link.linkId, link.key)
             is MoodifyLink.Room -> {
                 // Room codes are single-use, so a link Android replays later (task
-                // relaunch, Recents) is always stale: join from each link once.
+                // relaunch, Recents) is always stale: join from each link once. "Once" means once
+                // it worked (recorded when the room connects), so a first try that failed offline
+                // can be tapped again.
                 val roomId = link.roomId.uppercase()
                 val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
                 val handled = prefs.getStringSet(KEY_HANDLED_ROOM_LINKS, emptySet()).orEmpty()
                 if (roomId in handled) return
-                prefs.edit().putStringSet(KEY_HANDLED_ROOM_LINKS, (handled + roomId).toList().takeLast(50).toSet()).apply()
                 viewModel.openRoomInvite(roomId)
+                if (viewModel.pendingRoom.value == null) viewModel.say("That room link doesn't look right.")
             }
         }
     }
@@ -392,7 +403,26 @@ fun MoodifyApp(viewModel: MainViewModel) {
             }
         }
     }
-    val unreadMessages by remember { com.moodify.app.AppGraph.social.unreadTotal() }.collectAsStateWithLifecycle(0)
+    // A download that gave up says so, with a way to try again.
+    LaunchedEffect(Unit) {
+        com.moodify.app.player.DownloadWorker.failures.collect { failure ->
+            val reason = if (failure.noSpace) "Your phone is almost out of space." else "Check your connection."
+            val result = snackbar.showSnackbar(
+                message = "Couldn't download ${failure.track.title}. $reason",
+                actionLabel = if (failure.noSpace) null else "Retry",
+                duration = androidx.compose.material3.SnackbarDuration.Long,
+            )
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) viewModel.downloadTrack(failure.track)
+        }
+    }
+    val unreadChats by remember { com.moodify.app.AppGraph.social.unreadTotal() }.collectAsStateWithLifecycle(0)
+    // The Friends tab badge counts friend requests too: they're otherwise only a notification.
+    val unreadMessages = unreadChats + social.lists.incoming.size
+    // A few seconds after the app opens, build the slow first-play parts so the first tap is quick.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(4_000)
+        viewModel.warmUpPlayback()
+    }
     // A newer version on GitHub? Asked at most daily; Settings › About checks on demand.
     LaunchedEffect(Unit) { com.moodify.app.AppGraph.updates.check() }
     LaunchedEffect(pendingChat) {
@@ -420,6 +450,15 @@ fun MoodifyApp(viewModel: MainViewModel) {
         friendsViewModel.stoppedAlong.collect { (code, name) ->
             val result = snackbar.showSnackbar("Stopped listening along with $name", actionLabel = "Undo", duration = SnackbarDuration.Short)
             if (result == SnackbarResult.ActionPerformed) friendsViewModel.listenAlongAgain(code, name)
+        }
+    }
+    // A room link counts as used only once the room has connected.
+    LaunchedEffect(room?.roomId, room?.connected) {
+        val joined = room?.takeIf { it.connected && it.roomId.isNotBlank() } ?: return@LaunchedEffect
+        val prefs = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+        val handled = prefs.getStringSet(KEY_HANDLED_ROOM_LINKS, emptySet()).orEmpty()
+        if (joined.roomId !in handled) {
+            prefs.edit().putStringSet(KEY_HANDLED_ROOM_LINKS, (handled + joined.roomId).toList().takeLast(50).toSet()).apply()
         }
     }
     val showRoom by viewModel.roomSheetOpen.collectAsStateWithLifecycle()
@@ -482,16 +521,24 @@ fun MoodifyApp(viewModel: MainViewModel) {
     // Bumped when the tab you're already on is tapped again: its list scrolls to the top.
     val tabReselects = remember { androidx.compose.runtime.mutableStateMapOf<MainTab, Int>() }
 
-    // ── Notification permission, asked on first play rather than at launch ─
-    // Opened on first use (the first play), not while Home is first drawn: opening it reads the disk.
-    val prefs by remember { lazy { context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE) } }
+    // ── Notification permission: asked where it means something ──────────
+    // Not at the first song (a dialog over music that is just starting). The one thing that needs
+    // it is friends' messages and songs, so the question comes once you have a friend, with a
+    // line saying why; Friends also shows a row if alerts are off (FriendsKit.AlertsOffRow).
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    fun maybeAskForNotifications() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (prefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false)) return
-        if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+    val hasFriends = social.lists.friends.isNotEmpty()
+    LaunchedEffect(hasFriends) {
+        if (!hasFriends || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@LaunchedEffect
+        if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@LaunchedEffect
+        val prefs = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false)) return@LaunchedEffect
         prefs.edit().putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply()
-        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val result = snackbar.showSnackbar(
+            message = "Get an alert when a friend sends you a song or a message?",
+            actionLabel = "Turn on",
+            duration = SnackbarDuration.Long,
+        )
+        if (result == SnackbarResult.ActionPerformed) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     // ── Snackbar messages from the ViewModel ───────────────────────────────
@@ -566,7 +613,6 @@ fun MoodifyApp(viewModel: MainViewModel) {
                             )
                         }
                     }
-                maybeAskForNotifications()
             },
             playNext = viewModel::playNext,
             addToQueue = viewModel::addToQueue,
@@ -658,12 +704,14 @@ fun MoodifyApp(viewModel: MainViewModel) {
         }
         HomeUiState(
             sections = homeCatalog?.sections.orEmpty().ifEmpty { exploreCatalog?.sections.orEmpty() },
+            // Offline with songs saved: the "Available offline" shelf says what can play, so don't
+            // also list songs that can't (and that re-sort as the screen settles).
             quickPicks = discover.ifEmpty {
                 (musicHistory + favorites.filterNot { it.isSpokenWord } + trending)
                     .distinctBy { it.id }
                     .filterNot { it.id == playingId }
                     .take(16)
-            },
+            }.let { picks -> if (!isOnline && downloads.isNotEmpty()) emptyList() else picks },
             quickPicksArePersonal = discover.isNotEmpty(),
             pinnedPlaylists = playlists.filter { it.isPinned && it.tracks.isNotEmpty() },
             isLoading = isLoadingCatalog,
@@ -817,6 +865,9 @@ fun MoodifyApp(viewModel: MainViewModel) {
                         onStartRoom = { friendsViewModel.startRoom(); viewModel.setRoomSheetOpen(true) },
                         hiddenFrom = settings.hiddenFrom,
                         onSetHidden = { friend, hide -> viewModel.setHiddenFrom(friend.code, hide) },
+                        onCancelRequest = friendsViewModel::cancelRequest,
+                        onLoadBlocked = friendsViewModel::loadBlocked,
+                        onUnblock = friendsViewModel::unblock,
                     )
                 }
                 screen<LibraryRoute>(
@@ -1060,11 +1111,11 @@ fun MoodifyApp(viewModel: MainViewModel) {
                 Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .windowInsetsTopHeight(WindowInsets.statusBars.add(WindowInsets(top = 10.dp)))
+                    .windowInsetsTopHeight(WindowInsets.statusBars.add(WindowInsets(top = 14.dp)))
                     .background(
                         Brush.verticalGradient(
-                            0f to MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                            0.7f to MaterialTheme.colorScheme.background.copy(alpha = 0.6f),
+                            0f to MaterialTheme.colorScheme.background.copy(alpha = 0.97f),
+                            0.75f to MaterialTheme.colorScheme.background.copy(alpha = 0.85f),
                             1f to Color.Transparent,
                         ),
                     ),
@@ -1104,6 +1155,14 @@ fun MoodifyApp(viewModel: MainViewModel) {
                             ),
                         ),
                 )
+                // The gaps around the floating pills are not part of any button, but the screen
+                // behind them is: a tap there used to start a song. Claim those taps.
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .padding(top = Spacing.xl)
+                        .pointerInput(Unit) { detectTapGestures { } },
+                )
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -1124,6 +1183,9 @@ fun MoodifyApp(viewModel: MainViewModel) {
                                 onTogglePlay = manager::togglePlayPause,
                                 onNext = manager::playNext,
                                 onPrevious = manager::playPrevious,
+                                onRetry = manager::retryCurrent,
+                                isFavorite = playback.currentTrack?.id in favoriteIds,
+                                onToggleFavorite = playback.currentTrack?.let { current -> { viewModel.toggleFavorite(current) } },
                             )
                             if (!wide) Spacer(Modifier.height(Spacing.sm))
                         }

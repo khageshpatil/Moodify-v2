@@ -83,7 +83,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _messages = MutableSharedFlow<UiMessage>(extraBufferCapacity = 8)
     val messages: SharedFlow<UiMessage> = _messages.asSharedFlow()
 
-    private fun say(text: String, actionLabel: String? = null, action: (() -> Unit)? = null) {
+    fun say(text: String, actionLabel: String? = null, action: (() -> Unit)? = null) {
         _messages.tryEmit(UiMessage(text, actionLabel, action))
     }
 
@@ -872,6 +872,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Builds playback's slow first-use parts early, so the first song doesn't wait for them. */
+    fun warmUpPlayback() = playbackManager.warmUp()
+
     /** Plays [moodId]'s personal mix: the mood searched with your top artists and languages. */
     fun playMood(moodId: String) {
         val mood = com.moodify.app.ui.designsystem.MoodOptions.firstOrNull { it.id == moodId } ?: return
@@ -978,7 +981,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (makeFavorite && appSettings.value.autoDownloadLiked && track.id !in playbackState.value.downloadedTrackIds) {
             com.moodify.app.player.DownloadWorker.enqueue(getApplication(), listOf(metadata), wifiOnlyOverride = true)
         }
-        if (makeFavorite) say("Added to Liked songs")
+        if (makeFavorite) say("Added to Liked songs", "Undo") { toggleFavorite(metadata) }
         else say("Removed from Liked songs", "Undo") { toggleFavorite(metadata) }
         _trendingTracks.update { list ->
             list.map { if (it.id == track.id) it.copy(isFavorite = !it.isFavorite) else it }
@@ -1408,8 +1411,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _lyricsActionErrorMessage.value = e.message?.takeIf(String::isNotBlank)
-                    ?: "Translation is temporarily unavailable. Try again."
+                _lyricsActionErrorMessage.value = com.moodify.app.ui.designsystem.plainError(
+                    e.message, "Translation is temporarily unavailable. Try again.",
+                )
             } finally {
                 _isTranslatingLyrics.value = false
             }
@@ -1437,8 +1441,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun readableError(e: Exception): String = when (e) {
-        is MoodifyApiException -> e.message ?: "The music provider is unavailable."
-        else -> e.message?.takeIf { it.isNotBlank() } ?: "Could not reach the music provider. Check your connection and try again."
+        is MoodifyApiException -> com.moodify.app.ui.designsystem.plainError(e.message, "The music service is unavailable. Try again in a moment.")
+        else -> com.moodify.app.ui.designsystem.plainError(e.message, "Couldn't reach the music service. Check your connection and try again.")
     }
 
     private companion object {

@@ -62,7 +62,7 @@ class BrowseViewModel(savedStateHandle: SavedStateHandle) : ViewModel() {
                 throw e
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(isLoading = false, error = e.message?.takeIf(String::isNotBlank) ?: "Couldn't open this page.")
+                    it.copy(isLoading = false, error = com.moodify.app.ui.designsystem.plainError(e.message, "Couldn't open this page."))
                 }
             }
         }

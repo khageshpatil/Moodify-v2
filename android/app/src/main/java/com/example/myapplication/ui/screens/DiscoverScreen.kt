@@ -130,6 +130,10 @@ private val BROWSE_FILTERS = setOf("album", "artist", "playlist", "podcast")
 /** Filters whose results are spoken word or video, so they aren't filtered down to music. */
 private val NON_MUSIC_FILTERS = setOf("video", "podcast", "episode")
 
+/** Letters and digits only, lower case: "Arijit  Singh!" and "arijit singh" are the same search. */
+private fun searchKey(text: String): String =
+    text.lowercase().filter { it.isLetterOrDigit() || it.isWhitespace() }.trim().replace(Regex("""\s+"""), " ")
+
 /** Same song listed twice (e.g. "Whispers of Bliss" ×2): keep the first by id, then by title + artist. */
 private fun dedupeTracks(tracks: List<com.moodify.app.data.Track>): List<com.moodify.app.data.Track> {
     val seen = HashSet<String>()
@@ -448,8 +452,11 @@ private fun IdleSearch(
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
+        items(state.chartSections.map { it.musicOnly() }.filter { it.items.isNotEmpty() }.take(4), key = { "chart:${it.id}" }) { section ->
+            CatalogShelf(section)
+        }
         if (browseItems.isNotEmpty()) {
-            item(key = "browseHeader") { SectionHeader(title = "Genres & more") }
+            item(key = "browseHeader") { SectionHeader(title = "More genres") }
             items(browseItems.chunked(2), key = { row -> row.joinToString { it.id } }) { row ->
                 Row(
                     Modifier.padding(horizontal = Spacing.gutter),
@@ -467,9 +474,6 @@ private fun IdleSearch(
                     if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
-        }
-        items(state.chartSections.map { it.musicOnly() }.filter { it.items.isNotEmpty() }.take(4), key = { "chart:${it.id}" }) { section ->
-            CatalogShelf(section)
         }
     }
 }
@@ -519,8 +523,14 @@ private fun Results(
             .filterNot { video -> tracks.any { it.id == video.id } }
             .take(5)
     }
-    val topResult = remember(sections) {
-        sections.firstOrNull()?.items?.firstOrNull()
+    // Searching for a name should lead with that artist, not with whichever song happens to
+    // carry the name in its title or on a compilation cover.
+    val topResult = remember(sections, state.query) {
+        val wanted = searchKey(state.query)
+        val artist = if (wanted.length < 3) null else sections.flatMap { it.items }.firstOrNull { item ->
+            item.isArtist && searchKey(item.title).let { it == wanted || (wanted.length >= 4 && it.startsWith(wanted)) }
+        }
+        artist ?: sections.firstOrNull()?.items?.firstOrNull()
     }
     val otherSections = remember(sections) { sections.filter { s -> s.items.any { it.track == null } } }
     // Album / artist / playlist filters list their results top to bottom.
@@ -585,7 +595,9 @@ private fun Results(
                 items(songRows, key = { "song:${it.id}" }) { track ->
                     TrackRow(
                         track = track,
-                        queueContext = tracks,
+                        // The song you tapped, then its radio: not every upload that matched the
+                        // words (lyric channels, compilations) queued up behind it.
+                        queueContext = listOf(track),
                         modifier = Modifier.animateItem().padding(horizontal = Spacing.gutter - Spacing.sm),
                     )
                 }
@@ -601,8 +613,10 @@ private fun Results(
                 }
             }
             items(otherSections, key = { "section:${it.id}:${it.title}" }) { section ->
-                val browseOnly = section.copy(items = section.items.filter { it.track == null })
-                Column(Modifier.padding(top = Spacing.xl)) { CatalogShelf(browseOnly) }
+                val browseOnly = section.copy(
+                    items = section.items.filter { it.track == null && !(showTop && it.id == topResult?.id) },
+                )
+                if (browseOnly.items.isNotEmpty()) Column(Modifier.padding(top = Spacing.xl)) { CatalogShelf(browseOnly) }
             }
             if (state.isLoadingMore) {
                 item(key = "more") { SkeletonRows(count = 2, modifier = Modifier.padding(top = Spacing.md)) }

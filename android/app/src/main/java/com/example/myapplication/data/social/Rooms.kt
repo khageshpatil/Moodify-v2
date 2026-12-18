@@ -98,6 +98,7 @@ class RoomController(
     private var socket: WebSocket? = null
     private var reconnectJob: Job? = null
     private var backoffMs = 2_000L
+    private var reconnectAttempts = 0
     private var lastFollowLog = 0L
     private var jobs = mutableListOf<Job>()
     private var clockOffsetMs = 0L
@@ -215,7 +216,7 @@ class RoomController(
 
     private suspend fun connect() {
         val roomId = _room.value?.roomId ?: return
-        val t = token() ?: return reconnectLater("Couldn't reach Moodify.")
+        val t = token() ?: return reconnectLater("Couldn't sign in to Moodify. Check your connection, or create your Moodify code first.")
         val request = Request.Builder().url(client.roomUrl(roomId, t)).build()
         socket = client.webSocketClient.newWebSocket(request, listener)
     }
@@ -223,6 +224,12 @@ class RoomController(
     /** Lost the room: try again with backoff while the person is still in it. */
     private fun reconnectLater(error: String) {
         socket = null
+        // Forever "Reconnecting…" helps no one: after a while, say it and stop trying.
+        reconnectAttempts++
+        if (reconnectAttempts > MAX_RECONNECTS) {
+            _room.update { it?.copy(connected = false, error = "Couldn't reconnect. Leave the room and try again.") }
+            return
+        }
         _room.update { it?.copy(connected = false, error = error) }
         if (_room.value == null) return
         reconnectJob?.cancel()
@@ -243,6 +250,7 @@ class RoomController(
         endSession(ending)
         reconnectJob?.cancel()
         backoffMs = 2_000
+        reconnectAttempts = 0
         socket?.close(1000, "left")
         socket = null
         jobs.forEach { it.cancel() }
@@ -264,13 +272,13 @@ class RoomController(
         sessionStartedAt = 0L
     }
 
-    fun chat(text: String) = send("room.chat", JSONObject().put("text", text))
+    fun chat(text: String) = sendFromUser("room.chat", JSONObject().put("text", text))
     /** Hosts: turn Pass the aux on or off. */
-    fun setPassAux(on: Boolean) = send("room.settings", JSONObject().put("passAux", on))
+    fun setPassAux(on: Boolean) = sendFromUser("room.settings", JSONObject().put("passAux", on))
     /** A thumbs-up on a listener's suggestion. */
-    fun vote(trackId: String) = send("suggestion.vote", JSONObject().put("trackId", trackId))
-    fun makeDj(code: String) = send("room.role", JSONObject().put("code", code).put("role", "dj"))
-    fun makeHost(code: String) = send("room.role", JSONObject().put("code", code).put("role", "host"))
+    fun vote(trackId: String) = sendFromUser("suggestion.vote", JSONObject().put("trackId", trackId))
+    fun makeDj(code: String) = sendFromUser("room.role", JSONObject().put("code", code).put("role", "dj"))
+    fun makeHost(code: String) = sendFromUser("room.role", JSONObject().put("code", code).put("role", "host"))
     fun queue(track: Track) = control("queueAdd", JSONObject().put("track", trackJson(track)))
     fun next() = control("next", JSONObject())
 
@@ -421,6 +429,7 @@ class RoomController(
         override fun onOpen(webSocket: WebSocket, response: Response) {
             scope.launch {
                 backoffMs = 2_000
+                reconnectAttempts = 0
                 _room.update { it?.copy(connected = true, error = null) }
                 repeat(5) { send("ping", JSONObject().put("t0", System.currentTimeMillis())); delay(200) }
             }
@@ -512,7 +521,17 @@ class RoomController(
                 val id = body.optString("trackId").takeIf(String::isNotBlank) ?: return@update s
                 s?.copy(votes = s.votes + (id to (s.votes[id] ?: 0) + 1))
             }
-            "error" -> Log.w("MoodifyRoom", "room error: ${body.optString("code")}")
+            "error" -> {
+                val code = body.optString("code")
+                Log.w("MoodifyRoom", "room error: $code")
+                val message = when {
+                    "full" in code -> "This room is full."
+                    "forbidden" in code || "not_allowed" in code || "role" in code || "permission" in code ->
+                        "Only the host or a DJ can do that."
+                    else -> null
+                }
+                if (message != null) flash(message)
+            }
         }
     }
 
@@ -543,7 +562,25 @@ class RoomController(
         socket?.send(JSONObject().put("v", 1).put("type", type).put("body", body).toString())
     }
 
-    private fun control(action: String, body: JSONObject) = send("room.control", body.put("action", action))
+    /** Something the person did: if the room isn't connected, say so rather than doing nothing. */
+    private fun sendFromUser(type: String, body: JSONObject) {
+        if (socket == null || _room.value?.connected != true) {
+            if (_room.value?.error == null) flash("Not connected yet. Try again in a moment.")
+            return
+        }
+        send(type, body)
+    }
+
+    /** A short message about something that just didn't work; it clears itself. */
+    private fun flash(message: String) {
+        _room.update { it?.copy(error = message) }
+        scope.launch {
+            delay(4_000)
+            _room.update { if (it?.error == message) it.copy(error = null) else it }
+        }
+    }
+
+    private fun control(action: String, body: JSONObject) = sendFromUser("room.control", body.put("action", action))
 
     private fun trackJson(track: Track) = JSONObject()
         .put("trackId", track.id).put("title", track.title).put("artist", track.artist)
@@ -562,6 +599,7 @@ class RoomController(
 
     private companion object {
         const val TAG = "MoodifyRoom"
+        const val MAX_RECONNECTS = 12
         const val SEEK_THRESHOLD_MS = 1000L
         const val NUDGE_START_MS = 40L
         const val NUDGE_STOP_MS = 20L
